@@ -613,9 +613,6 @@ class GlassRenderer : GLSurfaceView.Renderer {
         }
         program.use()
         GLES20.glUniform1f(program.u("uPlayerMaterial"), if (panel === panels[0]) LiquidMotion.smooth(.76f, 1f, drawingPlayer.progress) else 0f)
-        val compactHeight = drawingPlayer.bottom - drawingPlayer.top
-        val compactAspect = if (compactHeight > 0f) (drawingPlayer.right - drawingPlayer.left) / compactHeight else 7.17f
-        GLES20.glUniform1f(program.u("uWaveAspect"), compactAspect)
         val wave = drawingWave
         GLES20.glUniform4f(program.u("uWave"), wave.energy, wave.time,
             if (panel === panels[0] && !exportingPanels) wave.amount else 0f, wave.bass)
@@ -885,7 +882,7 @@ precision highp float;
 out vec4 fragColor;
 uniform sampler2D uSharp, uBlur, uMask, uNormals;
 uniform vec4 uWave;
-uniform float uPlayerMaterial, uWaveAspect;
+uniform float uPlayerMaterial;
 uniform vec3 uWaveColor, uWaveSecondary;
 uniform vec2 uScreen;
 uniform vec4 uCrop, uRect, uTrail, uMaskRect;
@@ -909,84 +906,6 @@ float screenShade(float y) {
 vec2 texUv(vec2 p) { return (p - uCrop.xy) / uCrop.zw; }
 // The ribbons are part of the scene UNDER the lens. Sample at the same refracted
 // coordinates as the wallpaper, before frost, rim illumination and glass shading.
-vec4 compactWaveAt(vec2 scene) {
-    vec2 size = uRect.zw - uRect.xy;
-    // Travel fills the lens so the original compact paths reach both optical
-    // shoulders. Detail grows less than travel, keeping individual streams clear.
-    float waveHeight = size.y;
-    float compactHeight = min(size.y, size.x / max(uWaveAspect, 1.0));
-    float detailScale = mix(1.0, sqrt(compactHeight / max(size.y, 1.0)), uPlayerMaterial);
-    // The procedural source is valid beyond the glass rectangle. Join the strands
-    // inside the bevel and fade every light component instead of hard-cropping rays.
-    float inset = min(mix(8.0 * uDriftScale, size.x * (8.0 / 459.0), uPlayerMaterial), size.x * 0.04);
-    float sourceX = (scene.x - uRect.x - inset) / max(size.x - inset * 2.0, 1.0);
-    float endFade = smoothstep(0.0, 0.045, sourceX) * (1.0 - smoothstep(0.955, 1.0, sourceX));
-    vec2 uv = vec2(clamp(sourceX, 0.0, 1.0),
-        0.5 + (scene.y - (uRect.y + uRect.w) * 0.5) / max(waveHeight, 1.0));
-    float taper = pow(max(sin(3.14159265 * uv.x), 0.0), 0.85);
-    float h = waveHeight;
-    float aa = 1.2 / h;
-    vec3 base = max(uWaveColor, vec3(0.08));
-    base *= max(1.0, 0.56 / max(max(base.r, base.g), base.b));
-    vec3 secondary = max(uWaveSecondary, vec3(0.08));
-    secondary *= max(1.0, 0.56 / max(max(secondary.r, secondary.g), secondary.b));
-    vec4 result = vec4(0.0);
-    for (int layer = 0; layer < 3; ++layer) {
-        float i = float(layer);
-        float bandEnergy = mix(uWave.x, uWave.w, i * 0.5);
-        float phase = uWave.y * (2.8 + i * 0.48) + i * 1.9;
-        float oscillation = sin(uv.x * 3.14159265 * (2.4 + i * 0.35) - phase) * 0.72
-            + sin(uv.x * 3.14159265 * 4.2 + phase * 0.7) * 0.28;
-        float ribbon = abs(taper * oscillation * (0.28 + bandEnergy * 0.60)) * 0.78 * detailScale;
-        // Distinct streams can swing and cross on beats instead of staying in fixed lanes.
-        // Signed wave motion moves the bright core as well as the outer glow.
-        float streamCentre = 0.50 + taper * ((i - 1.0) * 0.22
-            + oscillation * (0.10 + bandEnergy * 0.30)
-            + sin(uv.x * 6.2831853 - phase * 0.85) * 0.075);
-        if (uPlayerMaterial > 0.0) {
-            // Pull the three streams 25% toward a shared path, retaining their
-            // individual vocal/bass response and crossings inside the cluster.
-            float sharedPhase = uWave.y * 3.28 + 1.9;
-            float sharedOscillation = sin(uv.x * 3.14159265 * 2.75 - sharedPhase) * 0.72
-                + sin(uv.x * 3.14159265 * 4.2 + sharedPhase * 0.7) * 0.28;
-            float clusterOscillation = mix(sharedOscillation, oscillation, 0.75);
-            float drift = mix(sin(uv.x * 6.2831853 - sharedPhase * 0.85),
-                sin(uv.x * 6.2831853 - phase * 0.85), 0.75);
-            // Strong band attacks add height and body; quiet passages stay gathered.
-            float hit = smoothstep(0.35, 0.85, bandEnergy);
-            float clusterCentre = 0.50 + taper * ((i - 1.0) * 0.165
-                + clusterOscillation * (0.085 + bandEnergy * 0.30) * (1.0 + hit * 0.40)
-                + drift * 0.075);
-            streamCentre = mix(streamCentre, clusterCentre, uPlayerMaterial);
-            ribbon *= 1.0 + hit * 0.16 * uPlayerMaterial;
-        }
-        // Translucent light rather than solid leaves: broad soft shoulders,
-        // a luminous inner ridge, and a colored halo all pass through the lens.
-        float y = abs(uv.y - streamCentre);
-        float feather = max(aa, (0.018 + taper * 0.025) * detailScale);
-        float body = 1.0 - smoothstep(max(0.0, ribbon - feather), ribbon + feather, y);
-        float ridgeWidth = max(0.012 * detailScale, ribbon * mix(0.34, 0.42, uPlayerMaterial) + 0.009 * detailScale);
-        float ridgeDistance = (y - ribbon * 0.25) / ridgeWidth;
-        float ridge = exp(-ridgeDistance * ridgeDistance * 1.8);
-        float outside = max(y - ribbon, 0.0) / ((0.025 + taper * 0.025) * detailScale * mix(1.0, 1.08, uPlayerMaterial));
-        float halo = exp(-outside * outside * 2.0) * taper;
-        // Broad overlapping bodies need less white haze in the larger lens.
-        float a = (body * mix(0.18, 0.06, uPlayerMaterial) + ridge * mix(0.30, 0.42, uPlayerMaterial) + halo * mix(0.08, 0.055, uPlayerMaterial)) * uWave.z * endFade;
-        // Primary follows vocal-range energy; secondary follows bass. Middle bridges both.
-        float blend = clamp(i * 0.5 + sin(uv.x * 5.0 + uWave.y * 0.45) * 0.08, 0.0, 1.0);
-        vec3 tint = mix(base, secondary, blend);
-        // A modest chroma lift keeps the same album hues, with less white dilution.
-        // The tiny player's color and glow recipe stays untouched.
-        if (uPlayerMaterial > 0.0) {
-            float luminance = dot(tint, vec3(0.2126, 0.7152, 0.0722));
-            tint = clamp(tint + (tint - vec3(luminance)) * (0.18 * uPlayerMaterial), 0.0, 1.0);
-        }
-        tint = mix(tint, vec3(1.0), mix(0.10, 0.08, uPlayerMaterial) + ridge * mix(0.42, 0.14, uPlayerMaterial));
-        result.rgb = tint * a + result.rgb * (1.0 - a);
-        result.a = a + result.a * (1.0 - a);
-    }
-    return result;
-}
 // Spindle-light profile adapted from Neel Dedkawala's MIT-licensed independent
 // Siri recreation. See assets/licenses/siri-wave-reference.txt. The source stays
 // behind the existing glass; artwork colors and live vocal/bass bands are ours.
@@ -1042,11 +961,6 @@ vec4 siriWaveAt(vec2 scene) {
     light = mix(light, vec3(2.4), fusion * 0.45);
     // Emit light through the lens; do not average the colors into a grey ribbon.
     return vec4(light * 0.48 * uWave.z, min(density * 0.08, 0.24) * uWave.z);
-}
-vec4 waveAt(vec2 scene) {
-    if (uPlayerMaterial <= 0.001) return compactWaveAt(scene);
-    if (uPlayerMaterial >= 0.999) return siriWaveAt(scene);
-    return mix(compactWaveAt(scene), siriWaveAt(scene), uPlayerMaterial);
 }
 // Distance and analytic derivative travel together. One evaluation replaces the
 // five full shape evaluations previously needed for finite-difference normals.
@@ -1288,18 +1202,14 @@ void main() {
         // The Siri recreation bends wave rays toward the interior at the edge.
         // This pulls the centre light into BOTH optical shoulders without forcing
         // the source to wander wildly or stretching its glow into a foggy sheet.
+        // The tiny and large players share this one wave. The thin pill keeps its
+        // plain refraction; the inward bend is too strong for its short bevel.
         vec2 wavePoint = mix(refracted, centre + local * warp - normal * lensPower * roundedBend, uPlayerMaterial);
-        vec4 wave = waveAt(wavePoint);
-        vec4 softWave = wave;
-        if (uPlayerMaterial < 0.999) {
-            vec4 compactSoft = (waveAt(wavePoint + vec2(0.0, 2.2 * uDriftScale))
-                + waveAt(wavePoint - vec2(0.0, 2.2 * uDriftScale)) + wave) / 3.0;
-            softWave = mix(compactSoft, wave, uPlayerMaterial);
-        }
+        vec4 wave = siriWaveAt(wavePoint);
         // Luminous artwork color retains its hue under the top wallpaper scrim.
         float exposure = max(screenShade(centre.y / uScreen.y), 0.2);
         clearGlass = clearGlass * (1.0 - wave.a) + wave.rgb / exposure;
-        blurred = blurred * (1.0 - softWave.a) + softWave.rgb / exposure;
+        blurred = blurred * (1.0 - wave.a) + wave.rgb / exposure;
     }
     // One additional10 percentage points of frost across every live glass variant.
     // Stationary PNGs are re-exported from this same recipe.
