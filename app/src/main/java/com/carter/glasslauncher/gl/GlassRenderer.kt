@@ -1018,7 +1018,7 @@ vec4 tinyWaveAt(vec2 scene, vec2 edgeShift) {
         float crest = sin(phase) + ripple * 0.42 * compact * (0.5 + lift * 0.9);
         float waveY = crest * amplitude;
         float distance = abs(y + waveY);
-        float thickness = max(0.7 / size.y, (0.010 + hit * 0.019) * envelope * thickWeight * 1.30 * mix(1.0, 1.45, compact));
+        float thickness = max(0.7 / size.y, (0.010 + hit * 0.019) * envelope * thickWeight * 1.30 * mix(1.0, 1.9, compact));
         // A filled luminous body with a power-law falloff, rather than a line
         // outline or Gaussian thread. Layer intersections naturally fuse in light.
         float field = pow(clamp(thickness / (distance + thickness * 0.32), 0.0, 1.0), 1.5) * fade;
@@ -1045,6 +1045,9 @@ vec4 tinyWaveAt(vec2 scene, vec2 edgeShift) {
     light = mix(light, vec3(2.4), fusion * 0.45);
     // Mostly additive: the strands glow on top of the glass instead of tinting it.
     light *= 0.85 + 0.45 * max(uWavePulse.x, uWavePulse.y);
+    // A brighter heart in the middle of the pill, falling off toward the tips.
+    float fromCentre = (scene.x - centre.x) / (size.x * 0.22);
+    light *= 1.0 + 0.55 * exp(-fromCentre * fromCentre);
     return vec4(light * 0.70 * uWave.z, min(density * 0.05, 0.18) * uWave.z);
 }
 // Distance and analytic derivative travel together. One evaluation replaces the
