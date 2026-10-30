@@ -58,7 +58,9 @@ data class GlassPanel(
     var musicY: Float = 0f,
     var musicHalfWidth: Float = 0f,
     var musicHalfHeight: Float = 0f,
-    var musicJoin: Float = 0f
+    var musicJoin: Float = 0f,
+    /** Two more drops [x, y, rx, ry] joined to the host the same way; rx 0 disables one. */
+    val musicExtra: FloatArray = FloatArray(8)
 )
 
 /** One immutable UI-to-GL handoff prevents partially updated music geometry. */
@@ -81,6 +83,7 @@ data class MusicPlayerFrame(val progress: Float = 0f,
 class GlassRenderer : GLSurfaceView.Renderer {
     val panels = Array(MAX_PANELS) { GlassPanel() }
     @Volatile var musicPlayer = MusicPlayerFrame()
+    private val extraScratch = FloatArray(8)
     private var drawingPlayer = MusicPlayerFrame()
     @Volatile var musicWave = MusicWaveFrame()
     private var drawingWave = MusicWaveFrame()
@@ -220,6 +223,7 @@ class GlassRenderer : GLSurfaceView.Renderer {
             musicHost = motion.connected
             musicX = motion.x; musicY = motion.y
             musicHalfWidth = motion.rx; musicHalfHeight = motion.ry; musicJoin = motion.join
+            musicExtra.fill(0f)
         }
         panels[3].apply {
             left = if (motion.free) motion.x - motion.rx else 0f
@@ -237,6 +241,15 @@ class GlassRenderer : GLSurfaceView.Renderer {
             // the card's final bottom edge, then the card spreads to full width.
             val grow = LiquidMotion.smooth(.10f, PLAYER_HANDOFF, playerT)
             val spread = LiquidMotion.smooth(.42f, .95f, playerT)
+            // Every edge grows on its own clock (different each opening), so the card
+            // swells unevenly like poured liquid; all edges still land exactly.
+            val growBottom = playerEdge(player, 21, .10f, PLAYER_HANDOFF, playerT)
+            val spreadLeft = playerEdge(player, 22, .42f, .92f, playerT)
+            val spreadRight = playerEdge(player, 23, .42f, .92f, playerT)
+            // Taking in the liquid: a quick squash-and-recover ripple that dies away.
+            val accept = ((playerT - CLOCK_HANDOFF + .04f) / .26f).coerceIn(0f, 1f)
+            val ripple = if (accept > 0f && accept < 1f)
+                kotlin.math.sin(accept * Math.PI * 3.0).toFloat() * (1f - accept) * (1f - accept) else 0f
             val seed = player.seed * 6.2831855f
             val d = displayDensity
             // The body drifts and its leading edge sloshes, returning to rest at both ends.
@@ -244,32 +257,48 @@ class GlassRenderer : GLSurfaceView.Renderer {
             val slosh = kotlin.math.sin(playerT * 10.5f + seed).toFloat() * 3.5f * d * kotlin.math.sin(grow * Math.PI).toFloat()
             val sourceX = (player.left + player.right) * .5f + drift
             val clockY = (panels[1].top + panels[1].bottom) * .5f
-            val pool = playerPool(player, clockY, playerT)
+            val orbs = playerOrbs(player, clockY, playerT)
             panels[0].apply {
-                val rx = (player.right - player.left) * .5f * (1f - spread) + (player.expandedRight - player.expandedLeft) * .5f * spread
-                left = sourceX - rx; right = sourceX + rx
-                top = player.top + (player.expandedTop - player.top) * grow
-                bottom = player.bottom + (player.expandedBottom - player.bottom) * grow + slosh
+                val smallHalf = (player.right - player.left) * .5f
+                val bigHalf = (player.expandedRight - player.expandedLeft) * .5f
+                val squash = ripple * 7f * d
+                left = sourceX - (smallHalf + (bigHalf - smallHalf) * spreadLeft) - squash
+                right = sourceX + (smallHalf + (bigHalf - smallHalf) * spreadRight) + squash
+                top = player.top + (player.expandedTop - player.top) * grow + squash * .35f
+                bottom = player.bottom + (player.expandedBottom - player.bottom) * growBottom + slosh - squash * .6f
                 cornerRadius = (17.6f + (32f - 17.6f) * grow) * displayDensity
-                if (playerT > .06f && playerT < CLOCK_HANDOFF) {
-                    // A droplet leads the stretching body and reaches for the pool.
-                    val reach = LiquidMotion.smooth(.06f, CLOCK_HANDOFF, playerT)
-                    val size = (6f + 10f * reach) * displayDensity * (1f + .14f * kotlin.math.sin(playerT * 17f + seed * 1.7f).toFloat())
-                    val tip = min(pool[1] - pool[3] + 2f * displayDensity, bottom + size * 2.2f)
+                if (playerT > .06f && playerT < .48f) {
                     musicHost = true
-                    musicX = pool[0] + (sourceX - pool[0]) * (1f - reach)
-                    musicHalfWidth = size * .9f
-                    musicHalfHeight = size * 1.2f
-                    musicY = tip - musicHalfHeight
-                    musicJoin = 14f * displayDensity
-                } else if (playerT >= CLOCK_HANDOFF && playerT < .38f) {
-                    // The pool now belongs to the card: a wide join pulls a liquid
-                    // neck between them while it is drawn up inside.
-                    val absorb = LiquidMotion.smooth(CLOCK_HANDOFF, .38f, playerT)
-                    musicHost = true
-                    musicX = pool[0]; musicY = pool[1]
-                    musicHalfWidth = pool[2]; musicHalfHeight = pool[3]
-                    musicJoin = (26f - 14f * absorb) * displayDensity
+                    for (i in 0..2) {
+                        val o = i * 4
+                        val drop = FloatArray(4)
+                        if (playerT < CLOCK_HANDOFF) {
+                            // The pill reaches a drip toward each incoming stream, each on
+                            // its own timing, so it looks eager to take the liquid in.
+                            val start = .06f + playerRandom(player.seed, 40 + i) * .08f
+                            val reach = LiquidMotion.smooth(start, CLOCK_HANDOFF, playerT)
+                            val size = (5f + 9f * reach) * d * (1f + .14f * kotlin.math.sin(playerT * 17f + seed * 1.7f + i * 2.1f).toFloat())
+                            val tip = min(orbs[o + 1] - orbs[o + 3] + 2f * d, bottom + size * 2.2f)
+                            drop[0] = orbs[o]; drop[2] = size * .9f; drop[3] = size * 1.2f
+                            drop[1] = tip - drop[3]
+                        } else {
+                            // Accepting it: each orb now belongs to the pill, swells as the
+                            // neck pulls it in, then is drawn into the edge.
+                            val begin = CLOCK_HANDOFF + playerRandom(player.seed, 50 + i) * .04f
+                            val absorb = LiquidMotion.smooth(begin, begin + .12f, playerT)
+                            val gulp = 1f + .35f * kotlin.math.sin(absorb * Math.PI).toFloat()
+                            drop[0] = orbs[o]; drop[1] = orbs[o + 1]
+                            drop[2] = orbs[o + 2] * gulp; drop[3] = orbs[o + 3] / gulp
+                        }
+                        if (i == 1) {
+                            musicX = drop[0]; musicY = drop[1]; musicHalfWidth = drop[2]; musicHalfHeight = drop[3]
+                        } else {
+                            val e = if (i == 0) 0 else 4
+                            for (k in 0..3) musicExtra[e + k] = drop[k]
+                        }
+                    }
+                    val merge = LiquidMotion.smooth(CLOCK_HANDOFF, .48f, playerT)
+                    musicJoin = (if (playerT < CLOCK_HANDOFF) 14f else 22f - 12f * merge) * d
                 }
             }
         }
@@ -496,30 +525,49 @@ class GlassRenderer : GLSurfaceView.Renderer {
         return true
     }
 
-    /** Pool centre and half-size [x, y, rx, ry] in root pixels for the player opening. */
-    private fun playerPool(player: MusicPlayerFrame, clockY: Float, t: Float): FloatArray {
+    /** Stable pseudo-random value in [0, 1) for one property of one opening. */
+    private fun playerRandom(seed: Float, salt: Int): Float {
+        val v = kotlin.math.sin(seed * 91.7f + salt * 12.9898f) * 43758.547f
+        return v - kotlin.math.floor(v)
+    }
+
+    /** One edge's growth for this opening: its own start and finish, always reaching 1. */
+    private fun playerEdge(player: MusicPlayerFrame, salt: Int, from: Float, to: Float, t: Float): Float {
+        val lead = (playerRandom(player.seed, salt) - .5f) * .16f
+        val tail = (playerRandom(player.seed, salt + 3) - .5f) * .10f
+        return LiquidMotion.smooth(from + lead, min(.98f, to + tail), t)
+    }
+
+    /**
+     * Three orbs [x, y, rx, ry] x3 in root pixels: the digit streams fly to them, and
+     * the pill then takes each in. Lanes, timing and size differ every opening.
+     */
+    private fun playerOrbs(player: MusicPlayerFrame, clockY: Float, t: Float): FloatArray {
         val d = displayDensity
         val seed = player.seed * 6.2831855f
-        val handoffRadius = 18f * d
-        // The digits run straight to the small player: their gather point leaves the
-        // clock at once and reaches the pill's underside within the first quarter, so
-        // the melt streams upward instead of collecting into a ball by the clock.
-        // Aim for the card's bottom edge as it drips downward, so the pool meets it
-        // there and is absorbed at the edge rather than overtaken by the glass.
-        val edge = player.bottom + (player.expandedBottom - player.bottom) * LiquidMotion.smooth(.10f, PLAYER_HANDOFF, t)
-        val meetY = edge + handoffRadius * .6f
-        val rise = LiquidMotion.smooth(0f, CLOCK_HANDOFF - .02f - player.seed * .04f, t)
-        val absorb = LiquidMotion.smooth(CLOCK_HANDOFF, .38f, t)
-        val x = (player.expandedLeft + player.expandedRight) * .5f +
-            kotlin.math.sin(t * 8.5f + seed).toFloat() * 10f * d * kotlin.math.sin(rise * Math.PI).toFloat()
-        // Absorbed at the pill's edge, never pushed inside it: overlapping glass
-        // interiors bend each other's normals into a dark lens.
-        val y = clockY + (meetY - clockY) * rise
-        val radius = handoffRadius * (1f - absorb * .9f)
-        // Drawn out tall while it travels, round again when it settles.
-        val stretch = (1f + kotlin.math.sin(rise * Math.PI).toFloat() * .9f) *
-            (1f + .08f * kotlin.math.sin(t * 13f + seed * 2.3f).toFloat())
-        return floatArrayOf(x, y, radius / stretch, radius * stretch)
+        val centreX = (player.expandedLeft + player.expandedRight) * .5f
+        val half = (player.right - player.left) * .5f
+        // They land on the card's bottom edge as it drips downward and are absorbed
+        // there, never inside: overlapping glass interiors make a dark lens.
+        val edge = player.bottom + (player.expandedBottom - player.bottom) * playerEdge(player, 21, .10f, PLAYER_HANDOFF, t)
+        val out = FloatArray(12)
+        for (i in 0..2) {
+            val lane = (i - 1) * .48f + (playerRandom(player.seed, i + 1) - .5f) * .22f
+            val radius0 = 15f * d * (.8f + .4f * playerRandom(player.seed, i + 13))
+            val rise = LiquidMotion.smooth(0f, CLOCK_HANDOFF - .02f - playerRandom(player.seed, i + 7) * .06f, t)
+            val begin = CLOCK_HANDOFF + playerRandom(player.seed, 50 + i) * .04f
+            val absorb = LiquidMotion.smooth(begin, begin + .12f, t)
+            val sway = kotlin.math.sin(t * 8.5f + seed + i * 1.9f).toFloat() * 10f * d * kotlin.math.sin(rise * Math.PI).toFloat()
+            val meetY = edge + radius0 * .6f + kotlin.math.abs(lane) * 4f * d
+            val radius = radius0 * (1f - absorb * .95f)
+            val stretch = (1f + kotlin.math.sin(rise * Math.PI).toFloat() * .9f) *
+                (1f + .08f * kotlin.math.sin(t * 13f + seed * 2.3f + i).toFloat())
+            out[i * 4] = centreX + half * lane + sway
+            out[i * 4 + 1] = clockY + (meetY - clockY) * rise
+            out[i * 4 + 2] = radius / stretch
+            out[i * 4 + 3] = radius * stretch
+        }
+        return out
     }
 
     private fun drawPanel(panel: GlassPanel) {
@@ -559,6 +607,14 @@ class GlassRenderer : GLSurfaceView.Renderer {
             unionR = max(unionR, (panel.musicX + panel.musicHalfWidth) * sx + join)
             unionT = min(unionT, (panel.musicY - panel.musicHalfHeight) * sy - join)
             unionB = max(unionB, (panel.musicY + panel.musicHalfHeight) * sy + join)
+            for (e in 0..1) {
+                val o = e * 4
+                if (panel.musicExtra[o + 2] <= 0f) continue
+                unionL = min(unionL, (panel.musicExtra[o] - panel.musicExtra[o + 2]) * sx - join)
+                unionR = max(unionR, (panel.musicExtra[o] + panel.musicExtra[o + 2]) * sx + join)
+                unionT = min(unionT, (panel.musicExtra[o + 1] - panel.musicExtra[o + 3]) * sy - join)
+                unionB = max(unionB, (panel.musicExtra[o + 1] + panel.musicExtra[o + 3]) * sy + join)
+            }
         }
         var clockSinkX = (left + right) * .5f
         var clockSinkY = (top + bottom) * .5f
@@ -603,18 +659,17 @@ class GlassRenderer : GLSurfaceView.Renderer {
                 clockState.update(clockTransfer, cx, cy, (right - left) * .5f,
                     (bottom - top) * .5f, panel.cornerRadius * sx, inputScale)
                 if (playerClock) {
-                    val pool = playerPool(drawingPlayer, cy / sy, drawingPlayer.progress)
-                    clockSinkX = pool[0] * sx
-                    clockSinkY = pool[1] * sy
-                    clockState.core[0] = pool[2] * sx
-                    clockState.core[1] = pool[3] * sy
+                    val orbs = playerOrbs(drawingPlayer, cy / sy, drawingPlayer.progress)
+                    clockSinkX = orbs[4] * sx
+                    clockSinkY = orbs[5] * sy
+                    clockState.core[0] = orbs[6] * sx
+                    clockState.core[1] = orbs[7] * sy
                     clockState.core[2] = min(clockState.core[0], clockState.core[1])
-                    // The digit streams aim for the moving gather point, not the clock's
-                    // own centre, so they run up to the pill instead of balling in place.
+                    // Each digit group streams to its own orb along the pill's underside.
                     for (i in 0..2) {
-                        clockState.targets[i * 4] = clockSinkX
-                        clockState.targets[i * 4 + 1] = clockSinkY
-                        clockState.targets[i * 4 + 2] = clockState.core[2]
+                        clockState.targets[i * 4] = orbs[i * 4] * sx
+                        clockState.targets[i * 4 + 1] = orbs[i * 4 + 1] * sy
+                        clockState.targets[i * 4 + 2] = min(orbs[i * 4 + 2] * sx, orbs[i * 4 + 3] * sy)
                     }
                 }
                 clockFlow.update((clockTransfer / ClockWidgetState.GATHER_END).coerceIn(0f, 1f), cx, cy, 190f * inputScale, 64f * inputScale,
@@ -657,6 +712,12 @@ class GlassRenderer : GLSurfaceView.Renderer {
             GLES20.glUniform4f(program.u("uMusicDrop"), panel.musicX * sx, panel.musicY * sy,
                 panel.musicHalfWidth * sx, panel.musicHalfHeight * sy)
             GLES20.glUniform1f(program.u("uMusicJoin"), panel.musicJoin * sx)
+            for (e in 0..1) {
+                val o = e * 4
+                extraScratch[o] = panel.musicExtra[o] * sx; extraScratch[o + 1] = panel.musicExtra[o + 1] * sy
+                extraScratch[o + 2] = panel.musicExtra[o + 2] * sx; extraScratch[o + 3] = panel.musicExtra[o + 3] * sy
+            }
+            GLES20.glUniform4fv(program.u("uMusicExtra"), 2, extraScratch, 0)
         }
         GLES20.glUniform4f(program.u("uTransfer"), panel.widgetTransfer,
             widgetState.parameters[1], widgetState.parameters[2], widgetState.parameters[3])
@@ -783,7 +844,7 @@ class GlassRenderer : GLSurfaceView.Renderer {
 
         private fun musicFragment(): String {
             var source = standardFragment().replace("uniform vec4 uInputShape;",
-                "uniform vec4 uInputShape;\nuniform vec4 uMusicDrop;\nuniform float uMusicJoin;")
+                "uniform vec4 uInputShape;\nuniform vec4 uMusicDrop;\nuniform float uMusicJoin;\nuniform vec4 uMusicExtra[2];")
             val start = source.indexOf("vec3 evaluateSurface(")
             val end = source.indexOf("void main()", start)
             source = source.replaceRange(start, end, """
@@ -793,7 +854,14 @@ vec3 evaluateSurface(vec2 p) {
     vec3 host = roundedSurface(p - centre, halfSize, uShape.x);
     vec2 dropSize = max(uMusicDrop.zw, vec2(1.0));
     vec3 drop = roundedSurface(p - uMusicDrop.xy, dropSize, min(dropSize.x, dropSize.y));
-    return liquidUnion(host, drop, max(uMusicJoin, 0.01));
+    vec3 shape = liquidUnion(host, drop, max(uMusicJoin, 0.01));
+    for (int i = 0; i < 2; ++i) {
+        vec4 extra = uMusicExtra[i];
+        if (extra.z <= 0.5) continue;
+        vec2 extraSize = max(extra.zw, vec2(1.0));
+        shape = liquidUnion(shape, roundedSurface(p - extra.xy, extraSize, min(extraSize.x, extraSize.y)), max(uMusicJoin, 0.01));
+    }
+    return shape;
 }
 """)
             source = source.replace("    vec2 local = px - centre;", """
