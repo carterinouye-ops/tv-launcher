@@ -914,7 +914,10 @@ vec4 siriWaveAt(vec2 scene) {
     vec2 centre = (uRect.xy + uRect.zw) * 0.5;
     float nx = (scene.x - uRect.x) / size.x;
     float x = clamp(nx, 0.0, 1.0);
-    float envelope = pow(max(sin(x * 3.14159265), 0.0), 2.8);
+    // The tiny pill (uPlayerMaterial 0) is long and short: a broader envelope and
+    // a full cycle give two travelling bumps instead of one central swell.
+    float compact = 1.0 - uPlayerMaterial;
+    float envelope = pow(max(sin(x * 3.14159265), 0.0), mix(2.8, 1.3, compact));
     float fade = smoothstep(0.0, 0.08, nx) * (1.0 - smoothstep(0.92, 1.0, nx));
     float y = (scene.y - centre.y) / size.y;
     vec3 primary = max(uWaveColor, vec3(0.02));
@@ -930,8 +933,8 @@ vec4 siriWaveAt(vec2 scene) {
         float hit = smoothstep(0.15, 0.85, band);
         float layerWeight = layer == 1 ? 0.72 : (layer == 0 ? 1.30 : 1.22);
         float harmonic = 1.0 + 0.12 * sin(uWave.y * 1.5 + i * 1.3);
-        float amplitude = (0.018 + hit * 0.145) * envelope * layerWeight * harmonic;
-        float phase = (x - 0.5) * 3.2 - uWave.y * 2.7 - i * 1.4;
+        float amplitude = (0.018 + hit * 0.145) * envelope * layerWeight * harmonic * mix(1.0, 1.9, compact);
+        float phase = (x - 0.5) * mix(3.2, 6.6, compact) - uWave.y * 2.7 - i * 1.4;
         float crest = sin(phase);
         float waveY = crest * amplitude;
         float distance = abs(y + waveY);
