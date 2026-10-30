@@ -1018,7 +1018,7 @@ vec4 tinyWaveAt(vec2 scene, vec2 edgeShift) {
         float crest = sin(phase) + ripple * 0.42 * compact * (0.5 + lift * 0.9);
         float waveY = crest * amplitude;
         float distance = abs(y + waveY);
-        float thickness = max(0.7 / size.y, (0.010 + hit * 0.019) * envelope * thickWeight * 1.30 * mix(1.0, 1.9, compact));
+        float thickness = max(0.7 / size.y, (0.010 + hit * 0.019) * envelope * thickWeight * 1.30 * mix(1.0, 2.6, compact));
         // A filled luminous body with a power-law falloff, rather than a line
         // outline or Gaussian thread. Layer intersections naturally fuse in light.
         float field = pow(clamp(thickness / (distance + thickness * 0.32), 0.0, 1.0), 1.5) * fade;
