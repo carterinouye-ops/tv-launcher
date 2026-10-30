@@ -151,7 +151,9 @@ class MusicIslandController(
         presentationProgress = p
         renderer.musicFrame = frame
         val previousStrength = overlay.strength
-        overlay.strength = if (p <= 0f) 0f else 1f - smooth((p - (MusicPath.INNER - .05f)) / .08f)
+        // Hand the highlight to the glass only once the bead is pushing out through the
+        // pill's edge (the neck); fading earlier left the selector invisible for a moment.
+        overlay.strength = if (p <= 0f) 0f else 1f - smooth((p - (MusicPath.INNER + .015f)) / .06f)
         if (overlay.strength > 0f || previousStrength > 0f) {
             overlay.drop.set(frame.x - frame.rx, frame.y - frame.ry, frame.x + frame.rx, frame.y + frame.ry)
             overlay.invalidate()

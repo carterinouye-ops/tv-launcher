@@ -60,7 +60,9 @@ data class GlassPanel(
     var musicHalfHeight: Float = 0f,
     var musicJoin: Float = 0f,
     /** Two more drops [x, y, rx, ry] joined to the host the same way; rx 0 disables one. */
-    val musicExtra: FloatArray = FloatArray(8)
+    val musicExtra: FloatArray = FloatArray(8),
+    /** GL-only spring on the right edge (px), as the pill recoils after letting go. */
+    var recoilRight: Float = 0f
 )
 
 /** One immutable UI-to-GL handoff prevents partially updated music geometry. */
@@ -232,6 +234,9 @@ class GlassRenderer : GLSurfaceView.Renderer {
         // The music light fills in behind the departing selector (root px; open = no limit).
         waveReveal = if (motion.phase > 0f && motion.phase < 1f) motion.x - motion.rx * .3f else NO_REVEAL_LIMIT
         panels[0].apply {
+            // The pill was pulled toward the bead; when it lets go its edge springs back
+            // past rest and wobbles, opposite in phase to the bead's own pop.
+            recoilRight = flight?.path?.popAt(motion.phase)?.let { -it * 7f * displayDensity } ?: 0f
             musicHost = motion.connected
             musicX = motion.x; musicY = motion.y
             musicHalfWidth = motion.rx; musicHalfHeight = motion.ry; musicJoin = motion.join
@@ -728,7 +733,7 @@ class GlassRenderer : GLSurfaceView.Renderer {
         val sx = if (windowWidth > 0) surfaceWidth.toFloat() / windowWidth else 1f
         val sy = if (windowHeight > 0) surfaceHeight.toFloat() / windowHeight else 1f
         val left = panel.left * sx; val top = panel.top * sy
-        val right = panel.right * sx; val bottom = panel.bottom * sy
+        val right = (panel.right + panel.recoilRight) * sx; val bottom = panel.bottom * sy
         val trailL = panel.trailLeft * sx; val trailT = panel.trailTop * sy
         val trailR = panel.trailRight * sx; val trailB = panel.trailBottom * sy
         val flow = panel.flow * sx

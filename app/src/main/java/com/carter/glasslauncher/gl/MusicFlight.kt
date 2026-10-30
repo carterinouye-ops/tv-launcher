@@ -73,11 +73,22 @@ class MusicPath(
             val eased = smooth((p - INNER) / (1f - INNER))
             val stretch = sin(smooth((p - INNER) / NECK) * PI).toFloat().let { it * it }
             // Pull a longer, narrower water bead before the existing separation point.
-            rx = radius * (.80f + .20f * eased + .55f * stretch)
-            ry = radius * (.82f + .18f * eased - .10f * stretch)
+            // Pop on release, the way Liquid Glass snaps apart: the bead overshoots,
+            // then jiggles wide-tall-wide and settles (squash/stretch keeps its volume).
+            val pop = popAt(p)
+            rx = radius * (.80f + .20f * eased + .55f * stretch) * (1f + .30f * pop)
+            ry = radius * (.82f + .18f * eased - .10f * stretch) * (1f - .24f * pop)
         }
         return MusicGlassFrame(p >= INNER && p < INNER + NECK, position(p), centreY, rx, ry,
             radius * (1.4f + (.01f - 1.4f) * smooth((p - INNER) / NECK)), p >= INNER + NECK, p)
+    }
+
+    /** Damped spring after the neck snaps: +1 right at release, swinging and fading out. */
+    fun popAt(p: Float): Float {
+        val u = (p - INNER - NECK) / POP
+        if (u <= 0f || u >= 1f) return 0f
+        val decay = (1f - u) * (1f - u)
+        return kotlin.math.cos(u * PI * 3.0).toFloat() * decay
     }
 
     private fun travel(a: Float, b: Float, t: Float, v0: Float, v1: Float): Float {
@@ -92,6 +103,8 @@ class MusicPath(
         const val INNER = .36f
         /** Share spent stretching the liquid neck as the bead leaves the pill. */
         const val NECK = .12f
+        /** Share of the trip the release pop and the pill's recoil take to settle. */
+        const val POP = .26f
         private const val HESITATION_MS = 70f
     }
 
