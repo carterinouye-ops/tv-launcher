@@ -251,9 +251,9 @@ class GlassRenderer : GLSurfaceView.Renderer {
                 top = player.top + (player.expandedTop - player.top) * grow
                 bottom = player.bottom + (player.expandedBottom - player.bottom) * grow + slosh
                 cornerRadius = (17.6f + (32f - 17.6f) * grow) * displayDensity
-                if (playerT > .06f && playerT < PLAYER_HANDOFF) {
+                if (playerT > .06f && playerT < CLOCK_HANDOFF) {
                     // A droplet leads the stretching body and reaches for the pool.
-                    val reach = LiquidMotion.smooth(.06f, PLAYER_HANDOFF, playerT)
+                    val reach = LiquidMotion.smooth(.06f, CLOCK_HANDOFF, playerT)
                     val size = (6f + 10f * reach) * displayDensity * (1f + .14f * kotlin.math.sin(playerT * 17f + seed * 1.7f).toFloat())
                     val tip = min(pool[1] - pool[3] + 2f * displayDensity, bottom + size * 2.2f)
                     musicHost = true
@@ -262,10 +262,10 @@ class GlassRenderer : GLSurfaceView.Renderer {
                     musicHalfHeight = size * 1.2f
                     musicY = tip - musicHalfHeight
                     musicJoin = 14f * displayDensity
-                } else if (playerT >= PLAYER_HANDOFF && playerT < .88f) {
+                } else if (playerT >= CLOCK_HANDOFF && playerT < .38f) {
                     // The pool now belongs to the card: a wide join pulls a liquid
                     // neck between them while it is drawn up inside.
-                    val absorb = LiquidMotion.smooth(PLAYER_HANDOFF, .85f, playerT)
+                    val absorb = LiquidMotion.smooth(CLOCK_HANDOFF, .38f, playerT)
                     musicHost = true
                     musicX = pool[0]; musicY = pool[1]
                     musicHalfWidth = pool[2]; musicHalfHeight = pool[3]
@@ -500,27 +500,31 @@ class GlassRenderer : GLSurfaceView.Renderer {
     private fun playerPool(player: MusicPlayerFrame, clockY: Float, t: Float): FloatArray {
         val d = displayDensity
         val seed = player.seed * 6.2831855f
-        val handoffRadius = 30f * d
-        // The pool comes to rest against the large player's final bottom edge, where
-        // the pill's drip arrives at the same moment.
-        val meetY = player.expandedBottom + handoffRadius * .55f
-        // Each opening starts the climb at a slightly different moment.
-        val rise = LiquidMotion.smooth(.06f + player.seed * .06f, PLAYER_HANDOFF, t)
-        // The pool wanders sideways as it climbs, centred again when it arrives.
+        val handoffRadius = 18f * d
+        // The digits run straight to the small player: their gather point leaves the
+        // clock at once and reaches the pill's underside within the first quarter, so
+        // the melt streams upward instead of collecting into a ball by the clock.
+        // Aim for the card's bottom edge as it drips downward, so the pool meets it
+        // there and is absorbed at the edge rather than overtaken by the glass.
+        val edge = player.bottom + (player.expandedBottom - player.bottom) * LiquidMotion.smooth(.10f, PLAYER_HANDOFF, t)
+        val meetY = edge + handoffRadius * .6f
+        val rise = LiquidMotion.smooth(0f, CLOCK_HANDOFF - .02f - player.seed * .04f, t)
+        val absorb = LiquidMotion.smooth(CLOCK_HANDOFF, .38f, t)
         val x = (player.expandedLeft + player.expandedRight) * .5f +
-            kotlin.math.sin(t * 8.5f + seed).toFloat() * 14f * d * kotlin.math.sin(rise * Math.PI).toFloat()
-        val absorb = LiquidMotion.smooth(PLAYER_HANDOFF, .85f, t)
-        val y = clockY + (meetY - clockY) * rise - 2.2f * handoffRadius * absorb
-        val radius = (44f + (30f - 44f) * rise) * d * (1f - absorb * .5f)
-        // Stretched tall while it travels, round again when it settles.
-        val stretch = (1f + kotlin.math.sin(rise * Math.PI).toFloat() * .45f) *
+            kotlin.math.sin(t * 8.5f + seed).toFloat() * 10f * d * kotlin.math.sin(rise * Math.PI).toFloat()
+        // Absorbed at the pill's edge, never pushed inside it: overlapping glass
+        // interiors bend each other's normals into a dark lens.
+        val y = clockY + (meetY - clockY) * rise
+        val radius = handoffRadius * (1f - absorb * .9f)
+        // Drawn out tall while it travels, round again when it settles.
+        val stretch = (1f + kotlin.math.sin(rise * Math.PI).toFloat() * .9f) *
             (1f + .08f * kotlin.math.sin(t * 13f + seed * 2.3f).toFloat())
         return floatArrayOf(x, y, radius / stretch, radius * stretch)
     }
 
     private fun drawPanel(panel: GlassPanel) {
         val playerClock = panel === panels[1] && drawingPlayer.progress > 0f
-        if (playerClock && drawingPlayer.progress >= PLAYER_HANDOFF) return
+        if (playerClock && drawingPlayer.progress >= CLOCK_HANDOFF) return
         val clockTransfer = if (playerClock) (drawingPlayer.progress / .30f).coerceIn(0f, 1f) * .43f else panel.clockTransfer
         if (drawPanelAsset(panel)) return
         val patchedHost = panel.musicHost && drawPanelAsset(panel, hostBase = true)
@@ -605,7 +609,13 @@ class GlassRenderer : GLSurfaceView.Renderer {
                     clockState.core[0] = pool[2] * sx
                     clockState.core[1] = pool[3] * sy
                     clockState.core[2] = min(clockState.core[0], clockState.core[1])
-                    for (i in 0..2) clockState.targets[i * 4 + 2] = 52f * inputScale
+                    // The digit streams aim for the moving gather point, not the clock's
+                    // own centre, so they run up to the pill instead of balling in place.
+                    for (i in 0..2) {
+                        clockState.targets[i * 4] = clockSinkX
+                        clockState.targets[i * 4 + 1] = clockSinkY
+                        clockState.targets[i * 4 + 2] = clockState.core[2]
+                    }
                 }
                 clockFlow.update((clockTransfer / ClockWidgetState.GATHER_END).coerceIn(0f, 1f), cx, cy, 190f * inputScale, 64f * inputScale,
                     0f, sx, mw, mh, field?.anchors ?: fallbackAnchors,
@@ -768,6 +778,8 @@ class GlassRenderer : GLSurfaceView.Renderer {
         const val MAX_PANELS = 4
         /** Player opening progress where the clock pool joins the pill's own shape. */
         private const val PLAYER_HANDOFF = .55f
+        /** Progress where the clock's melt has reached the pill and becomes part of it. */
+        private const val CLOCK_HANDOFF = .30f
 
         private fun musicFragment(): String {
             var source = standardFragment().replace("uniform vec4 uInputShape;",
