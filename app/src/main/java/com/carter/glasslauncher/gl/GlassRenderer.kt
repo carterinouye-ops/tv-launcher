@@ -262,10 +262,16 @@ class GlassRenderer : GLSurfaceView.Renderer {
                 val smallHalf = (player.right - player.left) * .5f
                 val bigHalf = (player.expandedRight - player.expandedLeft) * .5f
                 val squash = ripple * 7f * d
-                left = sourceX - (smallHalf + (bigHalf - smallHalf) * spreadLeft) - squash
-                right = sourceX + (smallHalf + (bigHalf - smallHalf) * spreadRight) + squash
-                top = player.top + (player.expandedTop - player.top) * grow + squash * .35f
-                bottom = player.bottom + (player.expandedBottom - player.bottom) * growBottom + slosh - squash * .6f
+                // Arrival bounce: a quick swell past the final shape, a small dip back,
+                // then it snaps to rest exactly at the end.
+                val settle = ((playerT - .84f) / .16f).coerceIn(0f, 1f)
+                val bounce = if (settle > 0f && settle < 1f)
+                    kotlin.math.sin(settle * Math.PI * 1.6).toFloat() * (1f - settle) * (1f - settle) else 0f
+                val popX = bounce * 14f * d; val popY = bounce * 8f * d
+                left = sourceX - (smallHalf + (bigHalf - smallHalf) * spreadLeft) - squash - popX
+                right = sourceX + (smallHalf + (bigHalf - smallHalf) * spreadRight) + squash + popX
+                top = player.top + (player.expandedTop - player.top) * grow + squash * .35f - popY
+                bottom = player.bottom + (player.expandedBottom - player.bottom) * growBottom + slosh - squash * .6f + popY
                 cornerRadius = (17.6f + (32f - 17.6f) * grow) * displayDensity
                 if (playerT > .06f && playerT < .48f) {
                     musicHost = true

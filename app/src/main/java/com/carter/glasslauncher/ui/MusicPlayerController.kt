@@ -65,6 +65,7 @@ class MusicPlayerController(
     var isActive = false
         private set
     private var opening = false
+    private var shownArtwork: android.graphics.Bitmap? = null
 
     init {
         root.addView(panel, FrameLayout.LayoutParams(dp(420f), dp(140f)))
@@ -110,8 +111,12 @@ class MusicPlayerController(
     fun bind(state: MusicPlaybackObserver.Playing?) {
         current = state
         if (state == null) { if (isActive) close(); return }
-        title.text = state.title.ifBlank { "Music" }; artist.text = state.artist
-        art.setImageBitmap(state.artwork)
+        // Only touch views that changed: re-setting identical text still forces a
+        // window relayout, which re-showed a stale glass frame as the player opened.
+        val newTitle = state.title.ifBlank { "Music" }
+        if (title.text.toString() != newTitle) title.text = newTitle
+        if (artist.text.toString() != state.artist) artist.text = state.artist
+        if (shownArtwork !== state.artwork) { shownArtwork = state.artwork; art.setImageBitmap(state.artwork) }
         toggle.paused = !state.isPlaying
         toggle.contentDescription = if (state.isPlaying) "Pause" else "Play"
         fun available(action: Long) = state.actions and action != 0L
@@ -212,8 +217,11 @@ class MusicPlayerController(
     private fun finishOpen() {
         opening = false
         bind(current)
+        surface.requestRender()
         val target = if (toggle.isEnabled) toggle else close
-        val focused = target.requestFocusFromTouch()
+        // A plain focus request: requestFocusFromTouch() flips the window into touch
+        // mode, and that relayout dropped the glass surface for a frame (a pill flash).
+        val focused = target.requestFocus() || target.requestFocusFromTouch()
         android.util.Log.i("MusicPlayer", "Expanded, control focus=$focused")
     }
     private fun finishClose() {
