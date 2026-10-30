@@ -68,7 +68,8 @@ data class MusicGlassFrame(
 )
 
 data class MusicWaveFrame(val energy: Float = 0f, val time: Float = 0f,
-    val color: Int = 0, val amount: Float = 0f, val secondary: Int = 0, val bass: Float = 0f)
+    val color: Int = 0, val amount: Float = 0f, val secondary: Int = 0, val bass: Float = 0f,
+    val vocalPulse: Float = 0f, val bassPulse: Float = 0f)
 
 /** Immutable geometry for the clock-to-player handoff, in root pixels. */
 data class MusicPlayerFrame(val progress: Float = 0f,
@@ -616,6 +617,7 @@ class GlassRenderer : GLSurfaceView.Renderer {
         val wave = drawingWave
         GLES20.glUniform4f(program.u("uWave"), wave.energy, wave.time,
             if (panel === panels[0] && !exportingPanels) wave.amount else 0f, wave.bass)
+        GLES20.glUniform2f(program.u("uWavePulse"), wave.vocalPulse, wave.bassPulse)
         GLES20.glUniform3f(program.u("uWaveColor"), android.graphics.Color.red(wave.color) / 255f,
             android.graphics.Color.green(wave.color) / 255f, android.graphics.Color.blue(wave.color) / 255f)
         GLES20.glUniform3f(program.u("uWaveSecondary"), android.graphics.Color.red(wave.secondary) / 255f,
@@ -882,6 +884,7 @@ precision highp float;
 out vec4 fragColor;
 uniform sampler2D uSharp, uBlur, uMask, uNormals;
 uniform vec4 uWave;
+uniform vec2 uWavePulse;
 uniform float uPlayerMaterial;
 uniform vec3 uWaveColor, uWaveSecondary;
 uniform vec2 uScreen;
@@ -995,7 +998,10 @@ vec4 tinyWaveAt(vec2 scene, vec2 edgeShift) {
         // Outer strands lead vocals, inner strands follow bass; strong/weak pairs
         // alternate so the bundle braids instead of moving as one line.
         float band = mix(uWave.x, uWave.w, i / 3.0);
-        float hit = smoothstep(0.15, 0.85, band);
+        // The steady level only sets a base; jumps above the recent level (beats,
+        // vocal entries) drive the height, so the strands answer the rhythm.
+        float lift = mix(uWavePulse.x, uWavePulse.y, i / 3.0);
+        float hit = clamp(smoothstep(0.15, 0.85, band) * 0.35 + lift, 0.0, 1.0);
         float ampWeight = layer == 0 ? 1.30 : (layer == 1 ? 0.70 : (layer == 2 ? 1.22 : 0.72));
         float thickWeight = layer == 0 ? 1.35 : (layer == 1 ? 0.72 : (layer == 2 ? 1.30 : 0.75));
         float stagger = layer == 0 ? 0.0 : (layer == 1 ? 1.56 : (layer == 2 ? 3.08 : 4.72));
@@ -1005,11 +1011,11 @@ vec4 tinyWaveAt(vec2 scene, vec2 edgeShift) {
         float breathe = 0.72 + 0.28 * sin(x * 4.4 - uWave.y * 1.1 + i * 2.1);
         float amplitude = (mix(0.018, 0.045, compact) + hit * 0.145) * envelope * ampWeight * harmonic
             * mix(1.0, 2.6, compact) * mix(1.0, breathe, compact);
-        float phase = (x - 0.5) * mix(3.2, 6.6, compact) - uWave.y * 2.7 - stagger;
+        float phase = (x - 0.5) * mix(3.2, 6.6, compact) - uWave.y * 2.7 - stagger - lift * 0.9;
         // A shorter counter-travelling ripple moves the nodes, so the shape keeps
         // changing along its whole length instead of sliding as one fixed curve.
         float ripple = sin((x - 0.5) * 11.0 + uWave.y * 1.9 + stagger * 0.7);
-        float crest = sin(phase) + ripple * 0.42 * compact;
+        float crest = sin(phase) + ripple * 0.42 * compact * (0.5 + lift * 0.9);
         float waveY = crest * amplitude;
         float distance = abs(y + waveY);
         float thickness = max(0.7 / size.y, (0.010 + hit * 0.019) * envelope * thickWeight * 1.30 * mix(1.0, 1.45, compact));
@@ -1038,6 +1044,7 @@ vec4 tinyWaveAt(vec2 scene, vec2 edgeShift) {
     float fusion = smoothstep(2.6, 3.6, density) * smoothstep(2.6, 3.4, intersections);
     light = mix(light, vec3(2.4), fusion * 0.45);
     // Mostly additive: the strands glow on top of the glass instead of tinting it.
+    light *= 0.85 + 0.45 * max(uWavePulse.x, uWavePulse.y);
     return vec4(light * 0.70 * uWave.z, min(density * 0.05, 0.18) * uWave.z);
 }
 // Distance and analytic derivative travel together. One evaluation replaces the

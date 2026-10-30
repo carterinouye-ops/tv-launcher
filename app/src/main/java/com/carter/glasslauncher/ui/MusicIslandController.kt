@@ -53,8 +53,9 @@ class MusicIslandController(
             present()
             nav.focusSelected()
         }
-        nav.onWaveFrame = { energy, time, color, secondary, amount, bass ->
-            renderer.musicWave = com.carter.glasslauncher.gl.MusicWaveFrame(energy, time, color, amount, secondary, bass)
+        nav.onWaveFrame = { energy, time, color, secondary, amount, bass, vocalPulse, bassPulse ->
+            renderer.musicWave = com.carter.glasslauncher.gl.MusicWaveFrame(energy, time, color, amount, secondary, bass,
+                vocalPulse, bassPulse)
             surface.requestRender()
         }
         nav.onMusicChosen = { currentPackage?.let(openPlayer) }

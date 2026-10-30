@@ -16,7 +16,7 @@ import kotlin.math.*
 
 /** Audio/color driver for the refracted GL ribbons; this view draws no overlay. */
 class MusicWaveView(context: Context) : View(context) {
-    var onWaveFrame: ((Float, Float, Int, Int, Float, Float) -> Unit)? = null
+    var onWaveFrame: ((Float, Float, Int, Int, Float, Float, Float, Float) -> Unit)? = null
     private val origin = System.nanoTime()
     private var scope: CoroutineScope? = null
     private var colorJob: Job? = null
@@ -32,6 +32,12 @@ class MusicWaveView(context: Context) : View(context) {
     private var bassEnvelope = 0f
     @Volatile private var lastAudio = 0L
     private var envelope = 0f
+    // Beat lift: how far each band jumps above its own recent level. The levels
+    // themselves sit high most of the time, so the jump is what reads as rhythm.
+    private var slowVocal = 0f
+    private var slowBass = 0f
+    private var vocalPulse = 0f
+    private var bassPulse = 0f
     private var loggedSignal = false
     private var captureCount = 0
     private var running = false
@@ -95,7 +101,8 @@ class MusicWaveView(context: Context) : View(context) {
             visualizer = null
             Log.i("MusicWaves", "Stopped: animation and audio capture released")
             energy = 0f; bassEnergy = 0f; lastAudio = 0L; envelope = 0f; bassEnvelope = 0f
-            onWaveFrame?.invoke(0f, 0f, accent, secondary, 0f, 0f)
+            slowVocal = 0f; slowBass = 0f; vocalPulse = 0f; bassPulse = 0f
+            onWaveFrame?.invoke(0f, 0f, accent, secondary, 0f, 0f, 0f, 0f)
         }
     }
 
@@ -152,6 +159,12 @@ class MusicWaveView(context: Context) : View(context) {
         envelope += (desired - envelope) * if (desired > envelope) .80f else .32f
         val bassDesired = if (live) bassEnergy else (.23 + .09 * sin(time * 1.2 + 1.3)).toFloat()
         bassEnvelope += (bassDesired - bassEnvelope) * if (bassDesired > bassEnvelope) .85f else .28f
+        slowVocal += (desired - slowVocal) * .035f
+        slowBass += (bassDesired - slowBass) * .035f
+        val vocalLift = ((desired - slowVocal) * 4f).coerceIn(0f, 1f)
+        val bassLift = ((bassDesired - slowBass) * 4f).coerceIn(0f, 1f)
+        vocalPulse += (vocalLift - vocalPulse) * if (vocalLift > vocalPulse) .70f else .16f
+        bassPulse += (bassLift - bassPulse) * if (bassLift > bassPulse) .75f else .14f
         accent = Color.rgb(
             (Color.red(accent) + (Color.red(targetAccent) - Color.red(accent)) * .09f).roundToInt(),
             (Color.green(accent) + (Color.green(targetAccent) - Color.green(accent)) * .09f).roundToInt(),
@@ -160,6 +173,6 @@ class MusicWaveView(context: Context) : View(context) {
             (Color.red(secondary) + (Color.red(targetSecondary) - Color.red(secondary)) * .09f).roundToInt(),
             (Color.green(secondary) + (Color.green(targetSecondary) - Color.green(secondary)) * .09f).roundToInt(),
             (Color.blue(secondary) + (Color.blue(targetSecondary) - Color.blue(secondary)) * .09f).roundToInt())
-        onWaveFrame?.invoke(envelope, time.toFloat(), accent, secondary, alpha, bassEnvelope)
+        onWaveFrame?.invoke(envelope, time.toFloat(), accent, secondary, alpha, bassEnvelope, vocalPulse, bassPulse)
     }
 }

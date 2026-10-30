@@ -55,7 +55,7 @@ class SegmentedNav @JvmOverloads constructor(
     var onSegmentFocused: ((Int) -> Unit)? = null
     var onSegmentDown: ((Int) -> Boolean)? = null
     var onSegmentRight: (() -> Boolean)? = null
-    var onWaveFrame: ((Float, Float, Int, Int, Float, Float) -> Unit)?
+    var onWaveFrame: ((Float, Float, Int, Int, Float, Float, Float, Float) -> Unit)?
         get() = musicWaves.onWaveFrame
         set(value) { musicWaves.onWaveFrame = value }
     var onMusicChosen: (() -> Unit)? = null
