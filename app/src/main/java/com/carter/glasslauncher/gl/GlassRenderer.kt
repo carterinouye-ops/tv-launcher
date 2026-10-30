@@ -1044,10 +1044,10 @@ vec4 tinyWaveAt(vec2 scene, vec2 edgeShift) {
     float fusion = smoothstep(2.6, 3.6, density) * smoothstep(2.6, 3.4, intersections);
     light = mix(light, vec3(2.4), fusion * 0.12);
     // Mostly additive: the strands glow on top of the glass instead of tinting it.
-    light *= 0.80 + 0.65 * max(uWavePulse.x, uWavePulse.y);
+    light *= 0.80 + 0.40 * max(uWavePulse.x, uWavePulse.y);
     // A brighter heart in the middle of the pill, falling off toward the tips.
     float fromCentre = (scene.x - centre.x) / (size.x * 0.22);
-    light *= 1.0 + 0.55 * exp(-fromCentre * fromCentre);
+    light *= 1.0 + 0.35 * exp(-fromCentre * fromCentre);
     // Where thick strands stack, compress brightness instead of letting the sum
     // clip to white: the overlap stays the album colors and the title stays legible.
     light /= 1.0 + max(density - 1.2, 0.0) * 0.55;
