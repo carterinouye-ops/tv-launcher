@@ -647,6 +647,10 @@ class MainActivity : AppCompatActivity() {
         binding.root.viewTreeObserver.addOnPreDrawListener {
             var changed = false
             panels.forEachIndexed { index, view ->
+                // While the music player is active the renderer reshapes the nav panel into
+                // the player on its own thread. Writing the nav's rectangle here too raced
+                // with that, and a GL frame could draw the small pill instead of the card.
+                if (index == 0 && ::musicPlayer.isInitialized && musicPlayer.isActive) return@forEachIndexed
                 view.getLocationInWindow(location)
                 val panel = glassRenderer.panels[index]
                 val left = location[0].toFloat()
