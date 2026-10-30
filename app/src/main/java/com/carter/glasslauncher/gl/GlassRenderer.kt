@@ -1009,9 +1009,9 @@ vec4 tinyWaveAt(vec2 scene, vec2 edgeShift) {
         // A resting swell keeps every strand moving between beats, and a slow
         // per-strand swell travels along the pill so no stretch lies flat.
         float breathe = 0.72 + 0.28 * sin(x * 4.4 - uWave.y * 1.1 + i * 2.1);
-        float amplitude = (mix(0.018, 0.045, compact) + hit * 0.145) * envelope * ampWeight * harmonic
+        float amplitude = (mix(0.018, 0.045, compact) + hit * 0.145 + lift * lift * 0.09) * envelope * ampWeight * harmonic
             * mix(1.0, 2.6, compact) * mix(1.0, breathe, compact);
-        float phase = (x - 0.5) * mix(3.2, 6.6, compact) - uWave.y * 2.7 - stagger - lift * 0.9;
+        float phase = (x - 0.5) * mix(3.2, 6.6, compact) - uWave.y * 2.7 - stagger - lift * 1.5;
         // A shorter counter-travelling ripple moves the nodes, so the shape keeps
         // changing along its whole length instead of sliding as one fixed curve.
         float ripple = sin((x - 0.5) * 11.0 + uWave.y * 1.9 + stagger * 0.7);
@@ -1042,12 +1042,15 @@ vec4 tinyWaveAt(vec2 scene, vec2 edgeShift) {
     }
     // Only where three or more strands cross does the light burn to a white core.
     float fusion = smoothstep(2.6, 3.6, density) * smoothstep(2.6, 3.4, intersections);
-    light = mix(light, vec3(2.4), fusion * 0.45);
+    light = mix(light, vec3(2.4), fusion * 0.12);
     // Mostly additive: the strands glow on top of the glass instead of tinting it.
-    light *= 0.85 + 0.45 * max(uWavePulse.x, uWavePulse.y);
+    light *= 0.80 + 0.65 * max(uWavePulse.x, uWavePulse.y);
     // A brighter heart in the middle of the pill, falling off toward the tips.
     float fromCentre = (scene.x - centre.x) / (size.x * 0.22);
     light *= 1.0 + 0.55 * exp(-fromCentre * fromCentre);
+    // Where thick strands stack, compress brightness instead of letting the sum
+    // clip to white: the overlap stays the album colors and the title stays legible.
+    light /= 1.0 + max(density - 1.2, 0.0) * 0.55;
     return vec4(light * 0.70 * uWave.z, min(density * 0.05, 0.18) * uWave.z);
 }
 // Distance and analytic derivative travel together. One evaluation replaces the
