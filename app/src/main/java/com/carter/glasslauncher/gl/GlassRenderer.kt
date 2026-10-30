@@ -143,6 +143,13 @@ class GlassRenderer : GLSurfaceView.Renderer {
     // Cache stationary wallpaper, dock and settled clock/card at native resolution.
     // The small nav PNG and every moving liquid shape are drawn above that cache.
     private var backdropFramebuffer = 0
+    /** Reduced-resolution music wave, rendered once per frame while the player animates or is open. */
+    private var waveFramebuffer = 0
+    private var waveTexture = 0
+    private var waveTexWidth = 0
+    private var waveTexHeight = 0
+    private var waveProgram: Program? = null
+    private var waveTexReady = false
     private var backdropTexture = 0
     private var backdropWidth = 0
     private var backdropHeight = 0
@@ -169,6 +176,7 @@ class GlassRenderer : GLSurfaceView.Renderer {
                 arrayOf("uSharp", "uBlur", "uMask", "uNormals").forEachIndexed { unit, name ->
                     GLES20.glUniform1i(u(name), unit)
                 }
+                GLES20.glUniform1i(u("uWaveTex"), WAVE_UNIT)
             }
         }
     }
@@ -192,9 +200,11 @@ class GlassRenderer : GLSurfaceView.Renderer {
         sharpTexture = 0; blurTexture = 0; maskTexture = 0; normalsTexture = 0
         backdropFramebuffer = 0; backdropTexture = 0
         backdropWidth = 0; backdropHeight = 0
+        waveFramebuffer = 0; waveTexture = 0; waveTexWidth = 0; waveTexHeight = 0
         backdropDirty = true
         staticGeometry.fill(Float.NaN)
         wallpaperProgram = Program(WALLPAPER_FRAGMENT_SRC)
+        waveProgram = Program(waveFragment())
         glassProgram = Program(standardFragment())
         widgetProgram = Program(widgetFragment())
         combinedProgram = Program(GLASS_FRAGMENT_SRC)
@@ -337,6 +347,7 @@ class GlassRenderer : GLSurfaceView.Renderer {
         bindTexture(1, blurTexture)
         bindTexture(2, maskTexture)
         bindTexture(3, normalsTexture)
+        renderWaveTexture()
         if (canCache) {
             if (backdropDirty) {
                 GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, backdropFramebuffer)
@@ -542,6 +553,117 @@ class GlassRenderer : GLSurfaceView.Renderer {
         return true
     }
 
+    private val waveRectScratch = FloatArray(4)
+
+    /** The wave's frame in surface pixels; while opening it zooms from the pill to the card. */
+    private fun waveRect(panel: GlassPanel, sx: Float, sy: Float) {
+        val left = panel.left * sx; val top = panel.top * sy
+        val right = panel.right * sx; val bottom = panel.bottom * sy
+        if (panel === panels[0] && drawingPlayer.progress > 0f && drawingPlayer.right > drawingPlayer.left) {
+            // Opening the player zooms into the music: the wave's frame grows from the
+            // pill to the large card (overshooting a little) around the moving glass.
+            val p = drawingPlayer
+            val zoom = LiquidMotion.smooth(0f, .92f, p.progress)
+            val magnify = 1f + .14f * kotlin.math.sin(zoom * Math.PI).toFloat()
+            val halfW = ((p.right - p.left) + ((p.expandedRight - p.expandedLeft) - (p.right - p.left)) * zoom) * .5f * sx * magnify
+            val halfH = ((p.bottom - p.top) + ((p.expandedBottom - p.expandedTop) - (p.bottom - p.top)) * zoom) * .5f * sy * magnify
+            val cx = (left + right) * .5f; val cy = (top + bottom) * .5f
+            waveRectScratch[0] = cx - halfW; waveRectScratch[1] = cy - halfH
+            waveRectScratch[2] = cx + halfW; waveRectScratch[3] = cy + halfH
+        } else {
+            waveRectScratch[0] = left; waveRectScratch[1] = top
+            waveRectScratch[2] = right; waveRectScratch[3] = bottom
+        }
+    }
+
+    private fun waveAmount(panel: GlassPanel): Float {
+        // The zoomed wave is magnified mid-opening; ease it a little so its
+        // overlapping strands do not pile up into white.
+        val morphDim = 1f - .35f * kotlin.math.sin(drawingPlayer.progress * Math.PI).toFloat()
+        return if (panel === panels[0] && !exportingPanels) drawingWave.amount * morphDim else 0f
+    }
+
+    private fun setWaveUniforms(program: Program, panel: GlassPanel) {
+        GLES20.glUniform1f(program.u("uPlayerMaterial"), if (panel === panels[0]) LiquidMotion.smooth(.76f, 1f, drawingPlayer.progress) else 0f)
+        val wave = drawingWave
+        GLES20.glUniform4f(program.u("uWave"), wave.energy, wave.time, waveAmount(panel), wave.bass)
+        GLES20.glUniform2f(program.u("uWavePulse"), wave.vocalPulse, wave.bassPulse)
+        GLES20.glUniform3f(program.u("uWaveColor"), android.graphics.Color.red(wave.color) / 255f,
+            android.graphics.Color.green(wave.color) / 255f, android.graphics.Color.blue(wave.color) / 255f)
+        GLES20.glUniform3f(program.u("uWaveSecondary"), android.graphics.Color.red(wave.secondary) / 255f,
+            android.graphics.Color.green(wave.secondary) / 255f, android.graphics.Color.blue(wave.secondary) / 255f)
+    }
+
+    /**
+     * While the player animates (or is open), the wave covers a large card and was the
+     * costliest part of each frame. Render it once at reduced resolution; the glass then
+     * samples this soft glow instead of re-evaluating every strand per full-res pixel.
+     */
+    private fun renderWaveTexture() {
+        waveTexReady = false
+        val panel = panels[0]
+        val program = waveProgram ?: return
+        if (program.id == 0 || drawingPlayer.progress <= 0f || panel.right <= panel.left || waveAmount(panel) <= 0f) return
+        val w = max(1, surfaceWidth / WAVE_DIV); val h = max(1, surfaceHeight / WAVE_DIV)
+        if (waveFramebuffer == 0 || waveTexWidth != w || waveTexHeight != h) {
+            if (waveFramebuffer != 0) { framebufferId[0] = waveFramebuffer; GLES30.glDeleteFramebuffers(1, framebufferId, 0) }
+            if (waveTexture != 0) { textureId[0] = waveTexture; GLES20.glDeleteTextures(1, textureId, 0) }
+            GLES20.glGenTextures(1, textureId, 0)
+            waveTexture = textureId[0]
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, waveTexture)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+            // Half float keeps the over-bright crossings (> 1.0) the glass shader expects.
+            GLES30.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES30.GL_RGBA16F, w, h, 0,
+                GLES20.GL_RGBA, GLES30.GL_HALF_FLOAT, null)
+            GLES30.glGenFramebuffers(1, framebufferId, 0)
+            waveFramebuffer = framebufferId[0]
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, waveFramebuffer)
+            GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0,
+                GLES20.GL_TEXTURE_2D, waveTexture, 0)
+            val complete = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER) == GLES30.GL_FRAMEBUFFER_COMPLETE
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+            if (!complete) {
+                Log.w("GlassSurface", "Wave texture unavailable; drawing the wave per pixel")
+                framebufferId[0] = waveFramebuffer; GLES30.glDeleteFramebuffers(1, framebufferId, 0)
+                textureId[0] = waveTexture; GLES20.glDeleteTextures(1, textureId, 0)
+                waveFramebuffer = 0; waveTexture = 0
+                waveProgram = null
+                return
+            }
+            waveTexWidth = w; waveTexHeight = h
+        }
+        val sx = if (windowWidth > 0) surfaceWidth.toFloat() / windowWidth else 1f
+        val sy = if (windowHeight > 0) surfaceHeight.toFloat() / windowHeight else 1f
+        waveRect(panel, sx, sy)
+        // The glass refracts wave rays up to its lens power beyond the rim; cover that reach.
+        val reach = 50f * sx
+        val l = min(panel.left * sx, waveRectScratch[0]) - reach
+        val r = max(panel.right * sx, waveRectScratch[2]) + reach
+        val t = min(panel.top * sy, waveRectScratch[1]) - reach
+        val b = max(panel.bottom * sy, waveRectScratch[3]) + reach
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, waveFramebuffer)
+        GLES20.glViewport(0, 0, w, h)
+        GLES20.glDisable(GLES20.GL_BLEND)
+        GLES20.glClearColor(0f, 0f, 0f, 0f)
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+        GLES20.glClearColor(0f, 0f, 0f, 1f)
+        program.use()
+        setWaveUniforms(program, panel)
+        GLES20.glUniform4f(program.u("uWaveRect"), waveRectScratch[0], waveRectScratch[1], waveRectScratch[2], waveRectScratch[3])
+        GLES20.glUniform2f(program.u("uScreen"), surfaceWidth.toFloat(), surfaceHeight.toFloat())
+        GLES20.glUniform1f(program.u("uWaveDiv"), WAVE_DIV.toFloat())
+        bindQuad(program, l / surfaceWidth * 2f - 1f, 1f - b / surfaceHeight * 2f,
+            r / surfaceWidth * 2f - 1f, 1f - t / surfaceHeight * 2f)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        GLES20.glViewport(0, 0, surfaceWidth, surfaceHeight)
+        bindTexture(WAVE_UNIT, waveTexture)
+        waveTexReady = true
+    }
+
     /** Stable pseudo-random value in [0, 1) for one property of one opening. */
     private fun playerRandom(seed: Float, salt: Int): Float {
         val v = kotlin.math.sin(seed * 91.7f + salt * 12.9898f) * 43758.547f
@@ -715,18 +837,8 @@ class GlassRenderer : GLSurfaceView.Renderer {
             previousClockTransfer = clockTransfer
         }
         program.use()
-        GLES20.glUniform1f(program.u("uPlayerMaterial"), if (panel === panels[0]) LiquidMotion.smooth(.76f, 1f, drawingPlayer.progress) else 0f)
-        val wave = drawingWave
-        // The zoomed wave is magnified mid-opening; ease it a little so its
-        // overlapping strands do not pile up into white.
-        val morphDim = 1f - .35f * kotlin.math.sin(drawingPlayer.progress * Math.PI).toFloat()
-        GLES20.glUniform4f(program.u("uWave"), wave.energy, wave.time,
-            if (panel === panels[0] && !exportingPanels) wave.amount * morphDim else 0f, wave.bass)
-        GLES20.glUniform2f(program.u("uWavePulse"), wave.vocalPulse, wave.bassPulse)
-        GLES20.glUniform3f(program.u("uWaveColor"), android.graphics.Color.red(wave.color) / 255f,
-            android.graphics.Color.green(wave.color) / 255f, android.graphics.Color.blue(wave.color) / 255f)
-        GLES20.glUniform3f(program.u("uWaveSecondary"), android.graphics.Color.red(wave.secondary) / 255f,
-            android.graphics.Color.green(wave.secondary) / 255f, android.graphics.Color.blue(wave.secondary) / 255f)
+        setWaveUniforms(program, panel)
+        GLES20.glUniform1f(program.u("uWaveTexOn"), if (panel === panels[0] && waveTexReady) 1f else 0f)
         if (panel.musicHost) {
             GLES20.glUniform4f(program.u("uMusicDrop"), panel.musicX * sx, panel.musicY * sy,
                 panel.musicHalfWidth * sx, panel.musicHalfHeight * sy)
@@ -753,17 +865,8 @@ class GlassRenderer : GLSurfaceView.Renderer {
         GLES20.glUniform2f(program.u("uScreen"), surfaceWidth.toFloat(), surfaceHeight.toFloat())
         GLES20.glUniform4fv(program.u("uCrop"), 1, crop, 0)
         GLES20.glUniform4f(program.u("uRect"), left, top, right, bottom)
-        if (panel === panels[0] && drawingPlayer.progress > 0f && drawingPlayer.right > drawingPlayer.left) {
-            // Opening the player zooms into the music: the wave's frame grows from the
-            // pill to the large card (overshooting a little) around the moving glass.
-            val p = drawingPlayer
-            val zoom = LiquidMotion.smooth(0f, .92f, p.progress)
-            val magnify = 1f + .14f * kotlin.math.sin(zoom * Math.PI).toFloat()
-            val halfW = ((p.right - p.left) + ((p.expandedRight - p.expandedLeft) - (p.right - p.left)) * zoom) * .5f * sx * magnify
-            val halfH = ((p.bottom - p.top) + ((p.expandedBottom - p.expandedTop) - (p.bottom - p.top)) * zoom) * .5f * sy * magnify
-            val cx = (left + right) * .5f; val cy = (top + bottom) * .5f
-            GLES20.glUniform4f(program.u("uWaveRect"), cx - halfW, cy - halfH, cx + halfW, cy + halfH)
-        } else GLES20.glUniform4f(program.u("uWaveRect"), left, top, right, bottom)
+        waveRect(panel, sx, sy)
+        GLES20.glUniform4f(program.u("uWaveRect"), waveRectScratch[0], waveRectScratch[1], waveRectScratch[2], waveRectScratch[3])
         GLES20.glUniform2f(program.u("uShape"), panel.cornerRadius * sx, panel.flatness)
         GLES20.glUniform4f(program.u("uTrail"), trailL, trailT, trailR, trailB)
         GLES20.glUniform1f(program.u("uFlow"), flow)
@@ -856,6 +959,8 @@ class GlassRenderer : GLSurfaceView.Renderer {
 
     companion object {
         const val MAX_PANELS = 4
+        private const val WAVE_DIV = 3
+        private const val WAVE_UNIT = 5
         /** Player opening progress where the clock pool joins the pill's own shape. */
         private const val PLAYER_HANDOFF = .55f
         /** Progress where the clock's melt has reached the pill and becomes part of it. */
@@ -911,6 +1016,30 @@ vec3 evaluateSurface(vec2 p) {
         }
         // Separate linked programs let the TV's GPU eliminate unused clock/flow
         // branches and registers during the larger widget handoff.
+        /** The music wave alone, evaluated at 1/WAVE_DIV resolution into a float texture. */
+        private fun waveFragment(): String {
+            val start = GLASS_FRAGMENT_SRC.indexOf("vec4 siriWaveAt(vec2 scene) {")
+            val end = GLASS_FRAGMENT_SRC.indexOf("// Distance and analytic derivative travel together.", start)
+            return "#version 300 es\nprecision highp float;\nout vec4 fragColor;\n" +
+                "uniform vec4 uWave;\nuniform vec4 uWaveRect;\nuniform vec2 uWavePulse;\nuniform float uPlayerMaterial;\n" +
+                "uniform vec3 uWaveColor, uWaveSecondary;\nuniform vec2 uScreen;\nuniform float uWaveDiv;\n" +
+                GLASS_FRAGMENT_SRC.substring(start, end) + WAVE_MAIN
+        }
+
+        private const val WAVE_MAIN = """
+void main() {
+    vec2 px = vec2(gl_FragCoord.x * uWaveDiv, uScreen.y - gl_FragCoord.y * uWaveDiv);
+    float waveBlend = smoothstep(0.35, 0.65, uPlayerMaterial);
+    vec4 wave;
+    if (waveBlend >= 1.0) wave = siriWaveAt(px);
+    else {
+        wave = tinyWaveAt(px, vec2(0.0));
+        if (waveBlend > 0.0) wave = mix(wave, siriWaveAt(px), waveBlend);
+    }
+    fragColor = wave;
+}
+"""
+
         private fun standardFragment(): String {
             var source = GLASS_FRAGMENT_SRC
             val start = source.indexOf("vec3 inputWidgetSurface(")
@@ -1020,6 +1149,8 @@ out vec4 fragColor;
 uniform sampler2D uSharp, uBlur, uMask, uNormals;
 uniform vec4 uWave;
 uniform vec4 uWaveRect;
+uniform sampler2D uWaveTex;
+uniform float uWaveTexOn;
 uniform vec2 uWavePulse;
 uniform float uPlayerMaterial;
 uniform vec3 uWaveColor, uWaveSecondary;
@@ -1083,7 +1214,8 @@ vec4 siriWaveAt(vec2 scene) {
         float thickness = max(0.7 / size.y, (0.010 + hit * 0.019) * envelope * layerWeight * 1.30 * mix(1.0, 1.45, compact));
         // A filled luminous body with a power-law falloff, rather than a line
         // outline or Gaussian thread. Layer intersections naturally fuse in light.
-        float field = pow(clamp(thickness / (distance + thickness * 0.32), 0.0, 1.0), 1.5) * fade;
+        float fieldBase = clamp(thickness / (distance + thickness * 0.32), 0.0, 1.0);
+        float field = fieldBase * sqrt(fieldBase) * fade;
         // On a rising audio swell the light forks through the middle: the original
         // crest climbs while a slightly divergent branch holds the flowing course.
         // Both paths share the spindle envelope, so their tips always rejoin.
@@ -1091,7 +1223,8 @@ vec4 siriWaveAt(vec2 scene) {
             + sin((x - 0.5) * 2.0 + uWave.y * 0.8 + i * 0.4) * envelope * 0.008;
         float courseDistance = abs(y + courseY);
         float courseThickness = thickness * 0.85;
-        float courseField = pow(clamp(courseThickness / (courseDistance + courseThickness * 0.32), 0.0, 1.0), 1.5) * fade;
+        float courseBase = clamp(courseThickness / (courseDistance + courseThickness * 0.32), 0.0, 1.0);
+        float courseField = courseBase * sqrt(courseBase) * fade;
         float fork = smoothstep(0.12, 0.55, hit) * smoothstep(0.15, 0.65, crest);
         // Max keeps a joining branch from doubling the brightness into white fog.
         field = max(field, courseField * fork * 0.85);
@@ -1157,7 +1290,8 @@ vec4 tinyWaveAt(vec2 scene, vec2 edgeShift) {
         float thickness = max(0.7 / size.y, (0.010 + hit * 0.019) * envelope * thickWeight * 1.30 * mix(1.0, 2.6, compact));
         // A filled luminous body with a power-law falloff, rather than a line
         // outline or Gaussian thread. Layer intersections naturally fuse in light.
-        float field = pow(clamp(thickness / (distance + thickness * 0.32), 0.0, 1.0), 1.5) * fade;
+        float fieldBase = clamp(thickness / (distance + thickness * 0.32), 0.0, 1.0);
+        float field = fieldBase * sqrt(fieldBase) * fade;
         // On a rising audio swell the light forks through the middle: the original
         // crest climbs while a slightly divergent branch holds the flowing course.
         // Both paths share the spindle envelope, so their tips always rejoin.
@@ -1165,7 +1299,8 @@ vec4 tinyWaveAt(vec2 scene, vec2 edgeShift) {
             + sin((x - 0.5) * 2.0 + uWave.y * 0.8 + i * 0.4) * envelope * 0.008;
         float courseDistance = abs(y + courseY);
         float courseThickness = thickness * 0.85;
-        float courseField = pow(clamp(courseThickness / (courseDistance + courseThickness * 0.32), 0.0, 1.0), 1.5) * fade;
+        float courseBase = clamp(courseThickness / (courseDistance + courseThickness * 0.32), 0.0, 1.0);
+        float courseField = courseBase * sqrt(courseBase) * fade;
         float fork = smoothstep(0.12, 0.55, hit) * smoothstep(0.15, 0.65, crest);
         // Max keeps a joining branch from doubling the brightness into white fog.
         field = max(field, courseField * fork * 0.85);
@@ -1438,10 +1573,14 @@ void main() {
         vec2 wavePoint = mix(refracted, centre + local * warp - normal * lensPower * rimBend, uPlayerMaterial);
         // The large player keeps its own wave; the tiny pill has its own tuning.
         vec4 wave;
-        if (uPlayerMaterial >= 0.999) wave = siriWaveAt(wavePoint);
+        // Only one wave is evaluated outside a short crossfade; both together were
+        // the most expensive frames of the opening.
+        float waveBlend = smoothstep(0.35, 0.65, uPlayerMaterial);
+        if (uWaveTexOn > 0.5) wave = texture(uWaveTex, vec2(wavePoint.x, uScreen.y - wavePoint.y) / uScreen);
+        else if (waveBlend >= 1.0) wave = siriWaveAt(wavePoint);
         else {
             wave = tinyWaveAt(wavePoint, normal * roundedBend * 5.0 * uDriftScale);
-            if (uPlayerMaterial > 0.001) wave = mix(wave, siriWaveAt(wavePoint), uPlayerMaterial);
+            if (waveBlend > 0.0) wave = mix(wave, siriWaveAt(wavePoint), waveBlend);
         }
         // Luminous artwork color retains its hue under the top wallpaper scrim.
         float exposure = max(screenShade(centre.y / uScreen.y), 0.2);

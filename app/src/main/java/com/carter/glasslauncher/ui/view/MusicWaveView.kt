@@ -47,7 +47,7 @@ class MusicWaveView(context: Context) : View(context) {
         override fun run() {
             if (!running) return
             publishFrame()
-            postDelayed(this, 33L)
+            postDelayed(this, TICK_MS)
         }
     }
 
@@ -152,27 +152,35 @@ class MusicWaveView(context: Context) : View(context) {
     }
     override fun onVisibilityChanged(changedView: View, visibility: Int) { super.onVisibilityChanged(changedView, visibility); updateRunning() }
     override fun onWindowVisibilityChanged(visibility: Int) { super.onWindowVisibilityChanged(visibility); updateRunning() }
+    /** A per-tick easing factor tuned at 33 ms, rescaled so the 60 Hz tick feels the same. */
+    private fun k(at33ms: Float): Float = 1f - sqrt(1f - at33ms)
+
     private fun publishFrame() {
         val time = (System.nanoTime() - origin) / 1_000_000_000.0
         val live = visualizer != null && SystemClock.elapsedRealtime() - lastAudio < 600L
         val desired = if (live) energy else (.23 + .09 * sin(time * 1.6)).toFloat()
-        envelope += (desired - envelope) * if (desired > envelope) .80f else .32f
+        envelope += (desired - envelope) * if (desired > envelope) k(.80f) else k(.32f)
         val bassDesired = if (live) bassEnergy else (.23 + .09 * sin(time * 1.2 + 1.3)).toFloat()
-        bassEnvelope += (bassDesired - bassEnvelope) * if (bassDesired > bassEnvelope) .85f else .28f
-        slowVocal += (desired - slowVocal) * .035f
-        slowBass += (bassDesired - slowBass) * .035f
+        bassEnvelope += (bassDesired - bassEnvelope) * if (bassDesired > bassEnvelope) k(.85f) else k(.28f)
+        slowVocal += (desired - slowVocal) * k(.035f)
+        slowBass += (bassDesired - slowBass) * k(.035f)
         val vocalLift = ((desired - slowVocal) * 5.2f).coerceIn(0f, 1f)
         val bassLift = ((bassDesired - slowBass) * 5.2f).coerceIn(0f, 1f)
-        vocalPulse += (vocalLift - vocalPulse) * if (vocalLift > vocalPulse) .80f else .18f
-        bassPulse += (bassLift - bassPulse) * if (bassLift > bassPulse) .84f else .16f
+        vocalPulse += (vocalLift - vocalPulse) * if (vocalLift > vocalPulse) k(.80f) else k(.18f)
+        bassPulse += (bassLift - bassPulse) * if (bassLift > bassPulse) k(.84f) else k(.16f)
         accent = Color.rgb(
-            (Color.red(accent) + (Color.red(targetAccent) - Color.red(accent)) * .09f).roundToInt(),
-            (Color.green(accent) + (Color.green(targetAccent) - Color.green(accent)) * .09f).roundToInt(),
-            (Color.blue(accent) + (Color.blue(targetAccent) - Color.blue(accent)) * .09f).roundToInt())
+            (Color.red(accent) + (Color.red(targetAccent) - Color.red(accent)) * k(.09f)).roundToInt(),
+            (Color.green(accent) + (Color.green(targetAccent) - Color.green(accent)) * k(.09f)).roundToInt(),
+            (Color.blue(accent) + (Color.blue(targetAccent) - Color.blue(accent)) * k(.09f)).roundToInt())
         secondary = Color.rgb(
-            (Color.red(secondary) + (Color.red(targetSecondary) - Color.red(secondary)) * .09f).roundToInt(),
-            (Color.green(secondary) + (Color.green(targetSecondary) - Color.green(secondary)) * .09f).roundToInt(),
-            (Color.blue(secondary) + (Color.blue(targetSecondary) - Color.blue(secondary)) * .09f).roundToInt())
+            (Color.red(secondary) + (Color.red(targetSecondary) - Color.red(secondary)) * k(.09f)).roundToInt(),
+            (Color.green(secondary) + (Color.green(targetSecondary) - Color.green(secondary)) * k(.09f)).roundToInt(),
+            (Color.blue(secondary) + (Color.blue(targetSecondary) - Color.blue(secondary)) * k(.09f)).roundToInt())
         onWaveFrame?.invoke(envelope, time.toFloat(), accent, secondary, alpha, bassEnvelope, vocalPulse, bassPulse)
+    }
+
+    private companion object {
+        /** Frame-rate tick: the wave moves at the display's 60 Hz like the glass around it. */
+        const val TICK_MS = 16L
     }
 }
