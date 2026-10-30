@@ -10,7 +10,7 @@ class MusicPath(
     private val radius: Float
 ) {
     private val wall = hostRight - radius * .72f
-    private val velocity = minOf(radius * 32f, maxOf(0f, wall - originX) * 2.5f / .22f)
+    private val velocity = minOf(radius * 32f, maxOf(0f, wall - originX) * 2.5f / INNER)
     private val flightDistance = maxOf(1f, targetX - wall)
     private val totalDistance = maxOf(1f, targetX - originX)
     // Extend the inside-pill portion instead of squeezing it into22% of the return trip.
@@ -21,8 +21,8 @@ class MusicPath(
         val p = if (returning) returnPhase(progress) else {
             // A slightly longer70ms give, spread gently so it never snaps to a stop.
             val lag = HESITATION_MS / OUTWARD_DURATION_MS
-            progress - lag * smooth((progress - .22f) / .16f) +
-                lag * smooth((progress - .38f) / .62f)
+            progress - lag * smooth((progress - INNER) / .16f) +
+                lag * smooth((progress - INNER - .16f) / (1f - INNER - .16f))
         }
         return atPhase(p)
     }
@@ -41,8 +41,8 @@ class MusicPath(
         val desired = targetX - totalDistance * cruise(clock)
         // Reparameterize the same silhouette by distance, so crossing the main pill
         // cannot accelerate the return. Twelve steps keep position error below0.2px.
-        var low = if (desired <= wall) 0f else .22f
-        var high = if (desired <= wall) .22f else 1f
+        var low = if (desired <= wall) 0f else INNER
+        var high = if (desired <= wall) INNER else 1f
         repeat(12) {
             val mid = (low + high) * .5f
             if (position(mid) < desired) low = mid else high = mid
@@ -59,25 +59,25 @@ class MusicPath(
         return .1f * (z * z * z - .5f * z * z * z * z) / .9f
     }
 
-    private fun position(p: Float): Float = if (p < .22f)
-        travel(originX, wall, (p / .22f).coerceIn(0f, 1f), 0f, velocity * .22f)
-    else travel(wall, targetX, ((p - .22f) / .78f).coerceIn(0f, 1f), velocity * .78f, 0f)
+    private fun position(p: Float): Float = if (p < INNER)
+        travel(originX, wall, (p / INNER).coerceIn(0f, 1f), 0f, velocity * INNER)
+    else travel(wall, targetX, ((p - INNER) / (1f - INNER)).coerceIn(0f, 1f), velocity * (1f - INNER), 0f)
 
     private fun atPhase(p: Float): MusicGlassFrame {
         val rx: Float; val ry: Float
-        if (p < .22f) {
-            val eased = smooth(p / .22f)
+        if (p < INNER) {
+            val eased = smooth(p / INNER)
             rx = originRx + (radius * .80f - originRx) * eased
             ry = originRy + (radius * .82f - originRy) * eased
         } else {
-            val eased = smooth((p - .22f) / .78f)
-            val stretch = sin(smooth((p - .22f) / .12f) * PI).toFloat().let { it * it }
+            val eased = smooth((p - INNER) / (1f - INNER))
+            val stretch = sin(smooth((p - INNER) / NECK) * PI).toFloat().let { it * it }
             // Pull a longer, narrower water bead before the existing separation point.
             rx = radius * (.80f + .20f * eased + .55f * stretch)
             ry = radius * (.82f + .18f * eased - .10f * stretch)
         }
-        return MusicGlassFrame(p >= .22f && p < .34f, position(p), centreY, rx, ry,
-            radius * (1.4f + (.01f - 1.4f) * smooth((p - .22f) / .12f)), p >= .34f, p)
+        return MusicGlassFrame(p >= INNER && p < INNER + NECK, position(p), centreY, rx, ry,
+            radius * (1.4f + (.01f - 1.4f) * smooth((p - INNER) / NECK)), p >= INNER + NECK, p)
     }
 
     private fun travel(a: Float, b: Float, t: Float, v0: Float, v1: Float): Float {
@@ -87,7 +87,11 @@ class MusicPath(
     }
 
     companion object {
-        const val OUTWARD_DURATION_MS = 1098L //1208 /1.1
+        const val OUTWARD_DURATION_MS = 1450L
+        /** Share of the outward trip spent gliding inside the main pill (was .22: read as a jump). */
+        const val INNER = .36f
+        /** Share spent stretching the liquid neck as the bead leaves the pill. */
+        const val NECK = .12f
         private const val HESITATION_MS = 70f
     }
 

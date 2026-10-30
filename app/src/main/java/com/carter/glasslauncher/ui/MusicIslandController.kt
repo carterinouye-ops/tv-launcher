@@ -105,7 +105,9 @@ class MusicIslandController(
         val flight = MusicFlight(path!!, progress, end, System.nanoTime(),
             (durationMs * durationScale * 1_000_000L).toLong())
         renderer.musicFlight = flight
-        surface.renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
+        // One GL frame per display frame (render() requests it). Continuous rendering ran
+        // the glass as fast as the GPU allowed and starved the UI layer that draws the
+        // selector's highlight and the music text, which froze for up to 650 ms.
         animator = ValueAnimator.ofFloat(progress, end).apply {
             duration = durationMs
             interpolator = LinearInterpolator()
@@ -149,7 +151,7 @@ class MusicIslandController(
         presentationProgress = p
         renderer.musicFrame = frame
         val previousStrength = overlay.strength
-        overlay.strength = if (p <= 0f) 0f else 1f - smooth((p - .17f) / .08f)
+        overlay.strength = if (p <= 0f) 0f else 1f - smooth((p - (MusicPath.INNER - .05f)) / .08f)
         if (overlay.strength > 0f || previousStrength > 0f) {
             overlay.drop.set(frame.x - frame.rx, frame.y - frame.ry, frame.x + frame.rx, frame.y + frame.ry)
             overlay.invalidate()

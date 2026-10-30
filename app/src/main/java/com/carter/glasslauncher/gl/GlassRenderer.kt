@@ -229,6 +229,8 @@ class GlassRenderer : GLSurfaceView.Renderer {
         uploadPendingTextures()
         val flight = musicFlight
         val motion = flight?.path?.frame(flight.progressAt(System.nanoTime()), returning = flight.to < flight.from) ?: musicFrame
+        // The music light fills in behind the departing selector (root px; open = no limit).
+        waveReveal = if (motion.phase > 0f && motion.phase < 1f) motion.x - motion.rx * .3f else NO_REVEAL_LIMIT
         panels[0].apply {
             musicHost = motion.connected
             musicX = motion.x; musicY = motion.y
@@ -554,6 +556,7 @@ class GlassRenderer : GLSurfaceView.Renderer {
     }
 
     private val waveRectScratch = FloatArray(4)
+    private var waveReveal = NO_REVEAL_LIMIT
 
     /** The wave's frame in surface pixels; while opening it zooms from the pill to the card. */
     private fun waveRect(panel: GlassPanel, sx: Float, sy: Float) {
@@ -839,6 +842,8 @@ class GlassRenderer : GLSurfaceView.Renderer {
         program.use()
         setWaveUniforms(program, panel)
         GLES20.glUniform1f(program.u("uWaveTexOn"), if (panel === panels[0] && waveTexReady) 1f else 0f)
+        GLES20.glUniform1f(program.u("uWaveReveal"),
+            if (panel === panels[0] && drawingPlayer.progress <= 0f && waveReveal < NO_REVEAL_LIMIT) waveReveal * sx else NO_REVEAL_LIMIT)
         if (panel.musicHost) {
             GLES20.glUniform4f(program.u("uMusicDrop"), panel.musicX * sx, panel.musicY * sy,
                 panel.musicHalfWidth * sx, panel.musicHalfHeight * sy)
@@ -960,6 +965,7 @@ class GlassRenderer : GLSurfaceView.Renderer {
     companion object {
         const val MAX_PANELS = 4
         private const val WAVE_DIV = 3
+        private const val NO_REVEAL_LIMIT = 1e9f
         private const val WAVE_UNIT = 5
         /** Player opening progress where the clock pool joins the pill's own shape. */
         private const val PLAYER_HANDOFF = .55f
@@ -1151,6 +1157,7 @@ uniform vec4 uWave;
 uniform vec4 uWaveRect;
 uniform sampler2D uWaveTex;
 uniform float uWaveTexOn;
+uniform float uWaveReveal;
 uniform vec2 uWavePulse;
 uniform float uPlayerMaterial;
 uniform vec3 uWaveColor, uWaveSecondary;
@@ -1582,6 +1589,8 @@ void main() {
             wave = tinyWaveAt(wavePoint, normal * roundedBend * 5.0 * uDriftScale);
             if (waveBlend > 0.0) wave = mix(wave, siriWaveAt(wavePoint), waveBlend);
         }
+        // While the selector glides out, the light exists only behind (left of) it.
+        wave *= 1.0 - smoothstep(uWaveReveal - 90.0 * uDriftScale, uWaveReveal, px.x);
         // Luminous artwork color retains its hue under the top wallpaper scrim.
         float exposure = max(screenShade(centre.y / uScreen.y), 0.2);
         clearGlass = clearGlass * (1.0 - wave.a) + wave.rgb / exposure;

@@ -22,6 +22,13 @@ class MusicPlaybackObserver(context: Context) {
     private val handler = Handler(Looper.getMainLooper())
     private val tracked = LinkedHashMap<MediaSession.Token, Pair<MediaController, MediaController.Callback>>()
     private val audioPackages = mutableMapOf<String, Boolean>()
+    /**
+     * Last metadata each session sent. Reading controller.metadata re-fetches the whole
+     * parcel, album art included, over IPC on every play/pause callback (30-40 ms on the
+     * main thread, several times as music starts), and the fresh Bitmap made every update
+     * look like a new song.
+     */
+    private val metadataCache = HashMap<MediaSession.Token, MediaMetadata?>()
     private var listener: ((Playing?) -> Unit)? = null
     private var current: Playing? = null
     private val clear = Runnable { current = null; listener?.invoke(null) }
@@ -50,11 +57,12 @@ class MusicPlaybackObserver(context: Context) {
             if (token !in tracked) {
                 val callback = object : MediaController.Callback() {
                     override fun onPlaybackStateChanged(state: PlaybackState?) = publish()
-                    override fun onMetadataChanged(metadata: MediaMetadata?) = publish()
+                    override fun onMetadataChanged(metadata: MediaMetadata?) { metadataCache[token] = metadata; publish() }
                     override fun onSessionDestroyed() { remove(token); publish() }
                 }
                 runCatching { controller.registerCallback(callback, handler) }.onSuccess {
                     tracked[token] = controller to callback
+                    metadataCache[token] = controller.metadata
                 }
             }
         }
@@ -69,14 +77,16 @@ class MusicPlaybackObserver(context: Context) {
                 .maxByOrNull { if (it.packageName == current?.packageName) Long.MAX_VALUE else it.playbackState?.lastPositionUpdateTime ?: 0L }
         if (controller != null) {
             handler.removeCallbacks(clear)
-            val metadata = controller.metadata
-            val next = Playing(controller.packageName,
-                metadata?.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty(),
-                metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST).orEmpty(),
-                metadata?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
-                    ?: metadata?.getBitmap(MediaMetadata.METADATA_KEY_ART)
-                    ?: current?.takeIf { it.packageName == controller.packageName &&
-                        it.title == metadata?.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty() }?.artwork,
+            val metadata = if (metadataCache.containsKey(controller.sessionToken)) metadataCache[controller.sessionToken]
+                else controller.metadata
+            val title = metadata?.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty()
+            val artist = metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST).orEmpty()
+            // Same song keeps the same Bitmap, so a play/pause is not mistaken for a new track.
+            val sameSong = current?.takeIf { it.packageName == controller.packageName && it.title == title && it.artist == artist }
+            val next = Playing(controller.packageName, title, artist,
+                sameSong?.artwork
+                    ?: metadata?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+                    ?: metadata?.getBitmap(MediaMetadata.METADATA_KEY_ART),
                 controller.playbackState?.state == PlaybackState.STATE_PLAYING ||
                     (controller.playbackState?.state == PlaybackState.STATE_BUFFERING && current?.isPlaying == true),
                 controller.playbackState?.actions ?: 0L)
@@ -111,6 +121,7 @@ class MusicPlaybackObserver(context: Context) {
 
     private fun remove(token: MediaSession.Token) {
         tracked.remove(token)?.let { (controller, callback) -> runCatching { controller.unregisterCallback(callback) } }
+        metadataCache.remove(token)
     }
 
     fun stop() {

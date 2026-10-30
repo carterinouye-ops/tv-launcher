@@ -192,22 +192,31 @@ class SegmentedNav @JvmOverloads constructor(
 
     fun setNowPlaying(title: String, artist: String, artwork: android.graphics.Bitmap?) {
         musicWaves.setArtwork(artwork)
-        musicTitle.text = title.ifBlank { "Music playing" }
-        musicArtist.text = artist
+        // Unchanged text is skipped: re-setting it relays out the whole window mid-animation.
+        val shownTitle = title.ifBlank { "Music playing" }
+        if (musicTitle.text.toString() != shownTitle) musicTitle.text = shownTitle
+        if (musicArtist.text.toString() != artist) musicArtist.text = artist
         musicArtist.visibility = if (artist.isBlank()) GONE else VISIBLE
         musicRow.contentDescription = listOf("Now playing", title, artist).filter { it.isNotBlank() }.joinToString(": ")
     }
 
     fun setMusicPresentation(progress: Float, navigationOverride: Boolean, playing: Boolean) {
         val p = progress.coerceIn(0f, 1f)
-        val leaving = smooth((p - .14f) / .32f)
-        val arriving = smooth((p - .46f) / .34f)
+        // While the selector leaves, fade and slide the label rows as cached GPU layers
+        // rather than re-rendering their shadowed text on every frame.
+        val layer = if (p > 0f && p < 1f && !navigationOverride) LAYER_TYPE_HARDWARE else LAYER_TYPE_NONE
+        if (row.layerType != layer) row.setLayerType(layer, null)
+        if (musicRow.layerType != layer) musicRow.setLayerType(layer, null)
+        // The labels clear and the music fills in while the selector is still gliding
+        // out, rather than after it has gone; the glass reveals the light behind it.
+        val leaving = smooth((p - .04f) / .30f)
+        val arriving = smooth((p - .10f) / .34f)
         row.alpha = if (navigationOverride) 1f else 1f - leaving
         row.translationX = if (navigationOverride) 0f else dp(20f) * leaving
         row.scaleX = if (navigationOverride) 1f else 1f - .10f * leaving
         musicRow.alpha = if (navigationOverride) 0f else arriving
         musicRow.translationX = -dp(8f) * (1f - arriving)
-        val music = !navigationOverride && p > .55f
+        val music = !navigationOverride && p > .40f
         if (music != musicPresented) {
             val musicHadFocus = musicRow.hasFocus()
             musicRow.isFocusable = music
@@ -220,7 +229,7 @@ class SegmentedNav @JvmOverloads constructor(
             musicPresented = music
         }
         musicWaves.alpha = if (navigationOverride) 0f else arriving
-        musicWaves.playing = playing && music && musicRow.alpha > 0f
+        musicWaves.playing = playing && !navigationOverride && p > 0f
         thumb.alpha = if (navigationOverride || p <= 0f) 1f else 0f
     }
 
