@@ -933,12 +933,12 @@ vec4 siriWaveAt(vec2 scene) {
         float hit = smoothstep(0.15, 0.85, band);
         float layerWeight = layer == 1 ? 0.72 : (layer == 0 ? 1.30 : 1.22);
         float harmonic = 1.0 + 0.12 * sin(uWave.y * 1.5 + i * 1.3);
-        float amplitude = (0.018 + hit * 0.145) * envelope * layerWeight * harmonic * mix(1.0, 1.9, compact);
+        float amplitude = (0.018 + hit * 0.145) * envelope * layerWeight * harmonic * mix(1.0, 2.6, compact);
         float phase = (x - 0.5) * mix(3.2, 6.6, compact) - uWave.y * 2.7 - i * 1.4;
         float crest = sin(phase);
         float waveY = crest * amplitude;
         float distance = abs(y + waveY);
-        float thickness = max(0.7 / size.y, (0.010 + hit * 0.019) * envelope * layerWeight * 1.30);
+        float thickness = max(0.7 / size.y, (0.010 + hit * 0.019) * envelope * layerWeight * 1.30 * mix(1.0, 1.45, compact));
         // A filled luminous body with a power-law falloff, rather than a line
         // outline or Gaussian thread. Layer intersections naturally fuse in light.
         float field = pow(clamp(thickness / (distance + thickness * 0.32), 0.0, 1.0), 1.5) * fade;
