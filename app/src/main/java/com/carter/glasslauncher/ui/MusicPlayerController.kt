@@ -157,8 +157,9 @@ class MusicPlayerController(
         val width = minOf(dp(420f), root.width - dp(48f))
         val x = (root.width - width) / 2f
         val playerTop = t
+        // A fresh seed per opening so the liquid never moves exactly the same way twice.
         geometry = MusicPlayerFrame(0f, l, t, l + nav.width, t + nav.height,
-            x, playerTop, x + width, playerTop + dp(140f))
+            x, playerTop, x + width, playerTop + dp(140f), kotlin.random.Random.nextFloat())
         panel.layoutParams = FrameLayout.LayoutParams(width, dp(140f)).apply { leftMargin = x.toInt(); topMargin = playerTop.toInt() }
     }
 

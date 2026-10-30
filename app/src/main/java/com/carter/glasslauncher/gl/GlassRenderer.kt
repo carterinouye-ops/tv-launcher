@@ -75,7 +75,7 @@ data class MusicWaveFrame(val energy: Float = 0f, val time: Float = 0f,
 data class MusicPlayerFrame(val progress: Float = 0f,
     val left: Float = 0f, val top: Float = 0f, val right: Float = 0f, val bottom: Float = 0f,
     val expandedLeft: Float = 0f, val expandedTop: Float = 0f,
-    val expandedRight: Float = 0f, val expandedBottom: Float = 0f)
+    val expandedRight: Float = 0f, val expandedBottom: Float = 0f, val seed: Float = 0f)
 
 /** Full-resolution glass with cached gradients and bounded draw regions. */
 class GlassRenderer : GLSurfaceView.Renderer {
@@ -237,22 +237,27 @@ class GlassRenderer : GLSurfaceView.Renderer {
             // the card's final bottom edge, then the card spreads to full width.
             val grow = LiquidMotion.smooth(.10f, PLAYER_HANDOFF, playerT)
             val spread = LiquidMotion.smooth(.42f, .95f, playerT)
-            val sourceX = (player.left + player.right) * .5f
+            val seed = player.seed * 6.2831855f
+            val d = displayDensity
+            // The body drifts and its leading edge sloshes, returning to rest at both ends.
+            val drift = kotlin.math.sin(playerT * Math.PI).toFloat() * (player.seed - .5f) * 22f * d
+            val slosh = kotlin.math.sin(playerT * 10.5f + seed).toFloat() * 3.5f * d * kotlin.math.sin(grow * Math.PI).toFloat()
+            val sourceX = (player.left + player.right) * .5f + drift
             val clockY = (panels[1].top + panels[1].bottom) * .5f
             val pool = playerPool(player, clockY, playerT)
             panels[0].apply {
                 val rx = (player.right - player.left) * .5f * (1f - spread) + (player.expandedRight - player.expandedLeft) * .5f * spread
                 left = sourceX - rx; right = sourceX + rx
                 top = player.top + (player.expandedTop - player.top) * grow
-                bottom = player.bottom + (player.expandedBottom - player.bottom) * grow
+                bottom = player.bottom + (player.expandedBottom - player.bottom) * grow + slosh
                 cornerRadius = (17.6f + (32f - 17.6f) * grow) * displayDensity
                 if (playerT > .06f && playerT < PLAYER_HANDOFF) {
                     // A droplet leads the stretching body and reaches for the pool.
                     val reach = LiquidMotion.smooth(.06f, PLAYER_HANDOFF, playerT)
-                    val size = (6f + 10f * reach) * displayDensity
+                    val size = (6f + 10f * reach) * displayDensity * (1f + .14f * kotlin.math.sin(playerT * 17f + seed * 1.7f).toFloat())
                     val tip = min(pool[1] - pool[3] + 2f * displayDensity, bottom + size * 2.2f)
                     musicHost = true
-                    musicX = sourceX
+                    musicX = pool[0] + (sourceX - pool[0]) * (1f - reach)
                     musicHalfWidth = size * .9f
                     musicHalfHeight = size * 1.2f
                     musicY = tip - musicHalfHeight
@@ -494,17 +499,22 @@ class GlassRenderer : GLSurfaceView.Renderer {
     /** Pool centre and half-size [x, y, rx, ry] in root pixels for the player opening. */
     private fun playerPool(player: MusicPlayerFrame, clockY: Float, t: Float): FloatArray {
         val d = displayDensity
-        val x = (player.expandedLeft + player.expandedRight) * .5f
+        val seed = player.seed * 6.2831855f
         val handoffRadius = 30f * d
         // The pool comes to rest against the large player's final bottom edge, where
         // the pill's drip arrives at the same moment.
         val meetY = player.expandedBottom + handoffRadius * .55f
-        val rise = LiquidMotion.smooth(.08f, PLAYER_HANDOFF, t)
+        // Each opening starts the climb at a slightly different moment.
+        val rise = LiquidMotion.smooth(.06f + player.seed * .06f, PLAYER_HANDOFF, t)
+        // The pool wanders sideways as it climbs, centred again when it arrives.
+        val x = (player.expandedLeft + player.expandedRight) * .5f +
+            kotlin.math.sin(t * 8.5f + seed).toFloat() * 14f * d * kotlin.math.sin(rise * Math.PI).toFloat()
         val absorb = LiquidMotion.smooth(PLAYER_HANDOFF, .85f, t)
         val y = clockY + (meetY - clockY) * rise - 2.2f * handoffRadius * absorb
         val radius = (44f + (30f - 44f) * rise) * d * (1f - absorb * .5f)
         // Stretched tall while it travels, round again when it settles.
-        val stretch = 1f + kotlin.math.sin(rise * Math.PI).toFloat() * .45f
+        val stretch = (1f + kotlin.math.sin(rise * Math.PI).toFloat() * .45f) *
+            (1f + .08f * kotlin.math.sin(t * 13f + seed * 2.3f).toFloat())
         return floatArrayOf(x, y, radius / stretch, radius * stretch)
     }
 
@@ -623,11 +633,9 @@ class GlassRenderer : GLSurfaceView.Renderer {
         program.use()
         GLES20.glUniform1f(program.u("uPlayerMaterial"), if (panel === panels[0]) LiquidMotion.smooth(.76f, 1f, drawingPlayer.progress) else 0f)
         val wave = drawingWave
-        // While the opening card is tall but not yet wide, the height-scaled wave
-        // would pile up into white; hold it back until the card has spread.
-        val openT = drawingPlayer.progress
-        val narrowness = (LiquidMotion.smooth(.10f, PLAYER_HANDOFF, openT) - LiquidMotion.smooth(.42f, .95f, openT)) * 1.6f
-        val morphDim = 1f - .85f * narrowness.coerceIn(0f, 1f)
+        // The zoomed wave is magnified mid-opening; ease it a little so its
+        // overlapping strands do not pile up into white.
+        val morphDim = 1f - .35f * kotlin.math.sin(drawingPlayer.progress * Math.PI).toFloat()
         GLES20.glUniform4f(program.u("uWave"), wave.energy, wave.time,
             if (panel === panels[0] && !exportingPanels) wave.amount * morphDim else 0f, wave.bass)
         GLES20.glUniform2f(program.u("uWavePulse"), wave.vocalPulse, wave.bassPulse)
@@ -655,6 +663,17 @@ class GlassRenderer : GLSurfaceView.Renderer {
         GLES20.glUniform2f(program.u("uScreen"), surfaceWidth.toFloat(), surfaceHeight.toFloat())
         GLES20.glUniform4fv(program.u("uCrop"), 1, crop, 0)
         GLES20.glUniform4f(program.u("uRect"), left, top, right, bottom)
+        if (panel === panels[0] && drawingPlayer.progress > 0f && drawingPlayer.right > drawingPlayer.left) {
+            // Opening the player zooms into the music: the wave's frame grows from the
+            // pill to the large card (overshooting a little) around the moving glass.
+            val p = drawingPlayer
+            val zoom = LiquidMotion.smooth(0f, .92f, p.progress)
+            val magnify = 1f + .14f * kotlin.math.sin(zoom * Math.PI).toFloat()
+            val halfW = ((p.right - p.left) + ((p.expandedRight - p.expandedLeft) - (p.right - p.left)) * zoom) * .5f * sx * magnify
+            val halfH = ((p.bottom - p.top) + ((p.expandedBottom - p.expandedTop) - (p.bottom - p.top)) * zoom) * .5f * sy * magnify
+            val cx = (left + right) * .5f; val cy = (top + bottom) * .5f
+            GLES20.glUniform4f(program.u("uWaveRect"), cx - halfW, cy - halfH, cx + halfW, cy + halfH)
+        } else GLES20.glUniform4f(program.u("uWaveRect"), left, top, right, bottom)
         GLES20.glUniform2f(program.u("uShape"), panel.cornerRadius * sx, panel.flatness)
         GLES20.glUniform4f(program.u("uTrail"), trailL, trailT, trailR, trailB)
         GLES20.glUniform1f(program.u("uFlow"), flow)
@@ -899,6 +918,7 @@ precision highp float;
 out vec4 fragColor;
 uniform sampler2D uSharp, uBlur, uMask, uNormals;
 uniform vec4 uWave;
+uniform vec4 uWaveRect;
 uniform vec2 uWavePulse;
 uniform float uPlayerMaterial;
 uniform vec3 uWaveColor, uWaveSecondary;
@@ -931,9 +951,9 @@ vec2 texUv(vec2 p) { return (p - uCrop.xy) / uCrop.zw; }
 // Siri recreation. See assets/licenses/siri-wave-reference.txt. The source stays
 // behind the existing glass; artwork colors and live vocal/bass bands are ours.
 vec4 siriWaveAt(vec2 scene) {
-    vec2 size = max(uRect.zw - uRect.xy, vec2(1.0));
-    vec2 centre = (uRect.xy + uRect.zw) * 0.5;
-    float nx = (scene.x - uRect.x) / size.x;
+    vec2 size = max(uWaveRect.zw - uWaveRect.xy, vec2(1.0));
+    vec2 centre = (uWaveRect.xy + uWaveRect.zw) * 0.5;
+    float nx = (scene.x - uWaveRect.x) / size.x;
     float x = clamp(nx, 0.0, 1.0);
     // The tiny pill (uPlayerMaterial 0) is long and short: a broader envelope and
     // a full cycle give two travelling bumps instead of one central swell.
@@ -990,8 +1010,8 @@ vec4 siriWaveAt(vec2 scene) {
 // the reference; edgeShift is the bevel's outward bend, so each strand refracts a
 // little differently there and fringes into separate colors against the glass.
 vec4 tinyWaveAt(vec2 scene, vec2 edgeShift) {
-    vec2 size = max(uRect.zw - uRect.xy, vec2(1.0));
-    vec2 centre = (uRect.xy + uRect.zw) * 0.5;
+    vec2 size = max(uWaveRect.zw - uWaveRect.xy, vec2(1.0));
+    vec2 centre = (uWaveRect.xy + uWaveRect.zw) * 0.5;
     // The tiny pill (uPlayerMaterial 0) is long and short: a broader envelope and
     // a full cycle give two travelling bumps instead of one central swell.
     float compact = 1.0 - uPlayerMaterial;
@@ -1005,7 +1025,7 @@ vec4 tinyWaveAt(vec2 scene, vec2 edgeShift) {
     for (int layer = 0; layer < 4; ++layer) {
         float i = float(layer);
         vec2 point = scene - edgeShift * (i - 1.5);
-        float nx = (point.x - uRect.x) / size.x;
+        float nx = (point.x - uWaveRect.x) / size.x;
         float x = clamp(nx, 0.0, 1.0);
         float envelope = pow(max(sin(x * 3.14159265), 0.0), mix(2.8, 1.3, compact));
         float fade = smoothstep(0.0, 0.08, nx) * (1.0 - smoothstep(0.92, 1.0, nx));
