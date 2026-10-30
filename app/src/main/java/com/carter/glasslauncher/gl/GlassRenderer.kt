@@ -939,7 +939,7 @@ vec4 siriWaveAt(vec2 scene) {
         float hit = smoothstep(0.15, 0.85, band);
         float layerWeight = layer == 1 ? 0.72 : (layer == 0 ? 1.30 : 1.22);
         float harmonic = 1.0 + 0.12 * sin(uWave.y * 1.5 + i * 1.3);
-        float amplitude = (0.018 + hit * 0.145) * envelope * layerWeight * harmonic * mix(1.0, 2.6, compact);
+        float amplitude = (0.018 + hit * 0.22) * envelope * layerWeight * harmonic * mix(1.0, 2.6, compact);
         float phase = (x - 0.5) * mix(3.2, 6.6, compact) - uWave.y * 2.7 - i * 1.4;
         float crest = sin(phase);
         float waveY = crest * amplitude;
@@ -1295,7 +1295,11 @@ void main() {
         // the source to wander wildly or stretching its glow into a foggy sheet.
         // The tiny and large players share this one wave. The thin pill keeps its
         // plain refraction; the inward bend is too strong for its short bevel.
-        vec2 wavePoint = mix(refracted, centre + local * warp - normal * lensPower * roundedBend, uPlayerMaterial);
+        // roundedBend falls to zero at the rim, which parked the large player's
+        // reflection about a quarter of the way in. Its wave rays keep bending all
+        // the way out, so the light reaches the very top and bottom of the glass.
+        float rimBend = 1.0 - smoothstep(0.4, 1.0, edgeDepth);
+        vec2 wavePoint = mix(refracted, centre + local * warp - normal * lensPower * rimBend, uPlayerMaterial);
         // The large player keeps its own wave; the tiny pill has its own tuning.
         vec4 wave;
         if (uPlayerMaterial >= 0.999) wave = siriWaveAt(wavePoint);
