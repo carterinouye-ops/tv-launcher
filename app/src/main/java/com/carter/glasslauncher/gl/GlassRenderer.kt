@@ -1000,9 +1000,16 @@ vec4 tinyWaveAt(vec2 scene, vec2 edgeShift) {
         float thickWeight = layer == 0 ? 1.35 : (layer == 1 ? 0.72 : (layer == 2 ? 1.30 : 0.75));
         float stagger = layer == 0 ? 0.0 : (layer == 1 ? 1.56 : (layer == 2 ? 3.08 : 4.72));
         float harmonic = 1.0 + 0.12 * sin(uWave.y * 1.5 + i * 1.3);
-        float amplitude = (0.018 + hit * 0.145) * envelope * ampWeight * harmonic * mix(1.0, 2.6, compact);
+        // A resting swell keeps every strand moving between beats, and a slow
+        // per-strand swell travels along the pill so no stretch lies flat.
+        float breathe = 0.72 + 0.28 * sin(x * 4.4 - uWave.y * 1.1 + i * 2.1);
+        float amplitude = (mix(0.018, 0.045, compact) + hit * 0.145) * envelope * ampWeight * harmonic
+            * mix(1.0, 2.6, compact) * mix(1.0, breathe, compact);
         float phase = (x - 0.5) * mix(3.2, 6.6, compact) - uWave.y * 2.7 - stagger;
-        float crest = sin(phase);
+        // A shorter counter-travelling ripple moves the nodes, so the shape keeps
+        // changing along its whole length instead of sliding as one fixed curve.
+        float ripple = sin((x - 0.5) * 11.0 + uWave.y * 1.9 + stagger * 0.7);
+        float crest = sin(phase) + ripple * 0.42 * compact;
         float waveY = crest * amplitude;
         float distance = abs(y + waveY);
         float thickness = max(0.7 / size.y, (0.010 + hit * 0.019) * envelope * thickWeight * 1.30 * mix(1.0, 1.45, compact));
