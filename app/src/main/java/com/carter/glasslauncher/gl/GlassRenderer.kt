@@ -1035,7 +1035,7 @@ vec4 tinyWaveAt(vec2 scene, vec2 edgeShift) {
         field = max(field, courseField * fork * 0.85);
         vec3 tint = mix(primary, secondary, i / 3.0);
         float luminance = dot(tint, vec3(0.2126, 0.7152, 0.0722));
-        tint = clamp(tint + (tint - vec3(luminance)) * 0.28, 0.0, 1.0);
+        tint = clamp(tint + (tint - vec3(luminance)) * 0.12, 0.0, 1.0);
         light += field * tint;
         density += field;
         intersections += 1.0 - smoothstep(thickness, thickness * 2.2, distance);
@@ -1051,7 +1051,7 @@ vec4 tinyWaveAt(vec2 scene, vec2 edgeShift) {
     // Where thick strands stack, compress brightness instead of letting the sum
     // clip to white: the overlap stays the album colors and the title stays legible.
     light /= 1.0 + max(density - 1.2, 0.0) * 0.55;
-    return vec4(light * 0.70 * uWave.z, min(density * 0.05, 0.18) * uWave.z);
+    return vec4(light * 0.58 * uWave.z, min(density * 0.05, 0.18) * uWave.z);
 }
 // Distance and analytic derivative travel together. One evaluation replaces the
 // five full shape evaluations previously needed for finite-difference normals.
