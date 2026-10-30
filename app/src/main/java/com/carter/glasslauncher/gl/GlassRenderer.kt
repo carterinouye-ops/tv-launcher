@@ -278,8 +278,18 @@ class GlassRenderer : GLSurfaceView.Renderer {
                             val start = .06f + playerRandom(player.seed, 40 + i) * .08f
                             val reach = LiquidMotion.smooth(start, CLOCK_HANDOFF, playerT)
                             val size = (5f + 9f * reach) * d * (1f + .14f * kotlin.math.sin(playerT * 17f + seed * 1.7f + i * 2.1f).toFloat())
-                            val tip = min(orbs[o + 1] - orbs[o + 3] + 2f * d, bottom + size * 2.2f)
-                            drop[0] = orbs[o]; drop[2] = size * .9f; drop[3] = size * 1.2f
+                            // Apple-style spacing: once an orb is within GLASS_SPACING of the
+                            // pill, a neck reaches all the way across and thickens as the gap
+                            // closes, so the two are joined before they actually touch.
+                            val orbTop = orbs[o + 1] - orbs[o + 3]
+                            val proximity = (1f - (orbTop - bottom) / (GLASS_SPACING * d)).coerceIn(0f, 1f)
+                            val bridge = proximity * proximity * (3f - 2f * proximity)
+                            val root = bottom - 6f * d
+                            val tip = min(orbTop + 2f * d, bottom + size * 2.2f) +
+                                (orbTop + 3f * d - min(orbTop + 2f * d, bottom + size * 2.2f)) * bridge
+                            drop[0] = orbs[o]
+                            drop[2] = size * .9f + (orbs[o + 2] * .7f - size * .9f).coerceAtLeast(0f) * bridge
+                            drop[3] = max(size * 1.2f, (tip - root) * .5f * bridge)
                             drop[1] = tip - drop[3]
                         } else {
                             // Accepting it: each orb now belongs to the pill, swells as the
@@ -298,7 +308,8 @@ class GlassRenderer : GLSurfaceView.Renderer {
                         }
                     }
                     val merge = LiquidMotion.smooth(CLOCK_HANDOFF, .48f, playerT)
-                    musicJoin = (if (playerT < CLOCK_HANDOFF) 14f else 22f - 12f * merge) * d
+                    // Generous blending while shapes are connecting, crisp again at rest.
+                    musicJoin = (if (playerT < CLOCK_HANDOFF) 16f else 22f - 12f * merge) * d
                 }
             }
         }
@@ -558,8 +569,10 @@ class GlassRenderer : GLSurfaceView.Renderer {
             val begin = CLOCK_HANDOFF + playerRandom(player.seed, 50 + i) * .04f
             val absorb = LiquidMotion.smooth(begin, begin + .12f, t)
             val sway = kotlin.math.sin(t * 8.5f + seed + i * 1.9f).toFloat() * 10f * d * kotlin.math.sin(rise * Math.PI).toFloat()
-            val meetY = edge + radius0 * .6f + kotlin.math.abs(lane) * 4f * d
             val radius = radius0 * (1f - absorb * .95f)
+            // Track the shrinking radius so an orb stays pinned to the edge while it is
+            // drawn in, rather than detaching into a stray droplet.
+            val meetY = edge + radius * .6f + kotlin.math.abs(lane) * 4f * d * (1f - absorb)
             val stretch = (1f + kotlin.math.sin(rise * Math.PI).toFloat() * .9f) *
                 (1f + .08f * kotlin.math.sin(t * 13f + seed * 2.3f + i).toFloat())
             out[i * 4] = centreX + half * lane + sway
@@ -841,6 +854,8 @@ class GlassRenderer : GLSurfaceView.Renderer {
         private const val PLAYER_HANDOFF = .55f
         /** Progress where the clock's melt has reached the pill and becomes part of it. */
         private const val CLOCK_HANDOFF = .30f
+        /** Distance in dp at which separate glass starts to bridge, like Apple's container spacing. */
+        private const val GLASS_SPACING = 40f
 
         private fun musicFragment(): String {
             var source = standardFragment().replace("uniform vec4 uInputShape;",
