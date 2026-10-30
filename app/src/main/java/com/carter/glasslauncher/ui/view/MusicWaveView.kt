@@ -161,10 +161,10 @@ class MusicWaveView(context: Context) : View(context) {
         bassEnvelope += (bassDesired - bassEnvelope) * if (bassDesired > bassEnvelope) .85f else .28f
         slowVocal += (desired - slowVocal) * .035f
         slowBass += (bassDesired - slowBass) * .035f
-        val vocalLift = ((desired - slowVocal) * 6.5f).coerceIn(0f, 1f)
-        val bassLift = ((bassDesired - slowBass) * 6.5f).coerceIn(0f, 1f)
-        vocalPulse += (vocalLift - vocalPulse) * if (vocalLift > vocalPulse) .90f else .20f
-        bassPulse += (bassLift - bassPulse) * if (bassLift > bassPulse) .92f else .18f
+        val vocalLift = ((desired - slowVocal) * 5.2f).coerceIn(0f, 1f)
+        val bassLift = ((bassDesired - slowBass) * 5.2f).coerceIn(0f, 1f)
+        vocalPulse += (vocalLift - vocalPulse) * if (vocalLift > vocalPulse) .80f else .18f
+        bassPulse += (bassLift - bassPulse) * if (bassLift > bassPulse) .84f else .16f
         accent = Color.rgb(
             (Color.red(accent) + (Color.red(targetAccent) - Color.red(accent)) * .09f).roundToInt(),
             (Color.green(accent) + (Color.green(targetAccent) - Color.green(accent)) * .09f).roundToInt(),

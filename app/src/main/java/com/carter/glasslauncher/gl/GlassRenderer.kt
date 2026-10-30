@@ -1009,9 +1009,9 @@ vec4 tinyWaveAt(vec2 scene, vec2 edgeShift) {
         // A resting swell keeps every strand moving between beats, and a slow
         // per-strand swell travels along the pill so no stretch lies flat.
         float breathe = 0.72 + 0.28 * sin(x * 4.4 - uWave.y * 1.1 + i * 2.1);
-        float amplitude = (mix(0.018, 0.045, compact) + hit * 0.145 + lift * lift * 0.09) * envelope * ampWeight * harmonic
+        float amplitude = (mix(0.018, 0.045, compact) + hit * 0.145 + lift * lift * 0.045) * envelope * ampWeight * harmonic
             * mix(1.0, 2.6, compact) * mix(1.0, breathe, compact);
-        float phase = (x - 0.5) * mix(3.2, 6.6, compact) - uWave.y * 2.7 - stagger - lift * 1.5;
+        float phase = (x - 0.5) * mix(3.2, 6.6, compact) - uWave.y * 2.7 - stagger - lift * 1.2;
         // A shorter counter-travelling ripple moves the nodes, so the shape keeps
         // changing along its whole length instead of sliding as one fixed curve.
         float ripple = sin((x - 0.5) * 11.0 + uWave.y * 1.9 + stagger * 0.7);
