@@ -14,6 +14,9 @@ import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.max
 import kotlin.math.min
+import java.io.File
+import kotlin.math.floor
+import kotlin.math.ceil
 
 /** A glass panel's live geometry, handed to the shader every frame it moves. */
 data class GlassPanel(
@@ -47,12 +50,41 @@ data class GlassPanel(
     var inputProgress: Float = 0f,
     var inputOffsetY: Float = 0f,
     var widgetTransfer: Float = -1f,
-    var clockTransfer: Float = -1f
+    var clockTransfer: Float = -1f,
+    /** Live music shapes bypass the stationary backdrop cache without changing material. */
+    var dynamic: Boolean = false,
+    var musicHost: Boolean = false,
+    var musicX: Float = 0f,
+    var musicY: Float = 0f,
+    var musicHalfWidth: Float = 0f,
+    var musicHalfHeight: Float = 0f,
+    var musicJoin: Float = 0f
 )
+
+/** One immutable UI-to-GL handoff prevents partially updated music geometry. */
+data class MusicGlassFrame(
+    val connected: Boolean = false, val x: Float = 0f, val y: Float = 0f,
+    val rx: Float = 0f, val ry: Float = 0f, val join: Float = 0f, val free: Boolean = false, val phase: Float = 0f
+)
+
+data class MusicWaveFrame(val energy: Float = 0f, val time: Float = 0f,
+    val color: Int = 0, val amount: Float = 0f, val secondary: Int = 0, val bass: Float = 0f)
+
+/** Immutable geometry for the clock-to-player handoff, in root pixels. */
+data class MusicPlayerFrame(val progress: Float = 0f,
+    val left: Float = 0f, val top: Float = 0f, val right: Float = 0f, val bottom: Float = 0f,
+    val expandedLeft: Float = 0f, val expandedTop: Float = 0f,
+    val expandedRight: Float = 0f, val expandedBottom: Float = 0f)
 
 /** Full-resolution glass with cached gradients and bounded draw regions. */
 class GlassRenderer : GLSurfaceView.Renderer {
     val panels = Array(MAX_PANELS) { GlassPanel() }
+    @Volatile var musicPlayer = MusicPlayerFrame()
+    private var drawingPlayer = MusicPlayerFrame()
+    @Volatile var musicWave = MusicWaveFrame()
+    private var drawingWave = MusicWaveFrame()
+    @Volatile var musicFlight: MusicFlight? = null
+    @Volatile var musicFrame = MusicGlassFrame()
     @Volatile var panelCount = 0
     @Volatile var displayDensity = 2f
     @Volatile var windowWidth = 0
@@ -61,11 +93,21 @@ class GlassRenderer : GLSurfaceView.Renderer {
     @Volatile var maskTop = 0f
     @Volatile var maskRight = 0f
     @Volatile var maskBottom = 0f
+    /** One-shot development export of the exact text-free material, with genuine alpha. */
+    @Volatile var exportPanelDirectory: File? = null
     private val fallbackGroups = floatArrayOf(0.08f, 0.38f, 0.48f, 0.92f)
     private val fallbackInkBounds = floatArrayOf(0f, 0f, 1f, 1f)
     private val fallbackAnchors = floatArrayOf(0.23f, 0.58f, 0.43f, 0.58f, 0.70f, 0.58f)
 
-    private data class Wallpaper(val sharp: Bitmap, val blurred: Bitmap)
+    private data class Wallpaper(val sharp: Bitmap, val blurred: Bitmap, val canyonGlass: Boolean)
+    private data class PanelAssets(val nav: Bitmap, val dock: Bitmap)
+    private val pendingPanelAssets = AtomicReference<PanelAssets?>()
+    private var currentPanelAssets: PanelAssets? = null
+    private var navAssetTexture = 0
+    private var dockAssetTexture = 0
+    private var assetProgram: Program? = null
+    private var exportingPanels = false
+    private var loggedAssets = 0
     private val pendingWallpaper = AtomicReference<Wallpaper?>()
     private val pendingMask = AtomicReference<ClockDistanceField.Field?>()
     // Keep the latest source textures available if Android recreates the GL context.
@@ -77,6 +119,8 @@ class GlassRenderer : GLSurfaceView.Renderer {
     private var widgetProgram: Program? = null
     private var combinedProgram: Program? = null
     private var clockProgram: Program? = null
+    private var musicProgram: Program? = null
+    private var musicBeadProgram: Program? = null
     private val clockState = ClockWidgetState()
     private val clockFlow = InputGlassState()
     private var previousClockTransfer = -1f
@@ -92,15 +136,16 @@ class GlassRenderer : GLSurfaceView.Renderer {
     private var surfaceHeight = 1
     private var textureWidth = 1
     private var textureHeight = 1
-    // Cache only the stationary wallpaper/navigation/dock at native resolution.
-    // The clock and every in-between liquid shape are still shaded live at 1080p.
+    // Cache stationary wallpaper, dock and settled clock/card at native resolution.
+    // The small nav PNG and every moving liquid shape are drawn above that cache.
     private var backdropFramebuffer = 0
     private var backdropTexture = 0
     private var backdropWidth = 0
     private var backdropHeight = 0
     private var backdropDirty = true
     private var cachedPanelCount = -1
-    private val staticGeometry = FloatArray(MAX_PANELS * 5) { Float.NaN }
+    private var cachedDynamicMask = -1
+    private val staticGeometry = FloatArray(MAX_PANELS * 6) { Float.NaN }
     private val framebufferId = IntArray(1)
     private val crop = FloatArray(4)
     private val vertices = FloatArray(8)
@@ -124,8 +169,12 @@ class GlassRenderer : GLSurfaceView.Renderer {
         }
     }
 
-    fun setWallpaper(sharp: Bitmap, blurred: Bitmap) {
-        pendingWallpaper.set(Wallpaper(sharp, blurred))
+    fun setPanelAssets(nav: Bitmap, dock: Bitmap) {
+        pendingPanelAssets.getAndSet(PanelAssets(nav, dock))?.let { it.nav.recycle(); it.dock.recycle() }
+    }
+
+    fun setWallpaper(sharp: Bitmap, blurred: Bitmap, canyonGlass: Boolean = false) {
+        pendingWallpaper.set(Wallpaper(sharp, blurred, canyonGlass))
     }
 
     fun setMask(field: ClockDistanceField.Field) {
@@ -146,6 +195,10 @@ class GlassRenderer : GLSurfaceView.Renderer {
         widgetProgram = Program(widgetFragment())
         combinedProgram = Program(GLASS_FRAGMENT_SRC)
         clockProgram = Program(clockWidgetFragment())
+        musicProgram = Program(musicFragment())
+        musicBeadProgram = Program(musicBeadFragment())
+        assetProgram = Program(ASSET_FRAGMENT_SRC)
+        navAssetTexture = 0; dockAssetTexture = 0; loggedAssets = 0
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
@@ -157,7 +210,63 @@ class GlassRenderer : GLSurfaceView.Renderer {
     }
 
     override fun onDrawFrame(gl: GL10?) {
+        drawingPlayer = musicPlayer
+        drawingWave = musicWave
         uploadPendingTextures()
+        val flight = musicFlight
+        val motion = flight?.path?.frame(flight.progressAt(System.nanoTime()), returning = flight.to < flight.from) ?: musicFrame
+        panels[0].apply {
+            musicHost = motion.connected
+            musicX = motion.x; musicY = motion.y
+            musicHalfWidth = motion.rx; musicHalfHeight = motion.ry; musicJoin = motion.join
+        }
+        panels[3].apply {
+            left = if (motion.free) motion.x - motion.rx else 0f
+            right = if (motion.free) motion.x + motion.rx else 0f
+            top = if (motion.free) motion.y - motion.ry else 0f
+            bottom = if (motion.free) motion.y + motion.ry else 0f
+            cornerRadius = min(motion.rx, motion.ry)
+        }
+        val player = drawingPlayer
+        val playerT = player.progress
+        panels[1].dynamic = playerT > 0f
+        if (player.right > player.left) {
+            val expand = LiquidMotion.smooth(.76f, 1f, playerT)
+            val pump = kotlin.math.sin(LiquidMotion.smooth(.18f, .62f, playerT) * Math.PI).toFloat()
+            val sourceX = (player.left + player.right) * .5f
+            val sourceY = (player.top + player.bottom) * .5f
+            val clockY = (panels[1].top + panels[1].bottom) * .5f
+            val meetY = sourceY + (clockY - sourceY) * .54f
+            panels[0].apply {
+                val baseHalfWidth = (player.right - player.left) * .5f * (1f - pump * .10f)
+                val baseHalfHeight = (player.bottom - player.top) * .5f * (1f - pump * .08f)
+                val rx = baseHalfWidth * (1f - expand) + (player.expandedRight - player.expandedLeft) * .5f * expand
+                val topEdge = sourceY - baseHalfHeight
+                left = sourceX - rx; right = sourceX + rx
+                top = topEdge * (1f - expand) + player.expandedTop * expand
+                bottom = (sourceY + baseHalfHeight) * (1f - expand) + player.expandedBottom * expand
+                cornerRadius = (17.6f + (32f - 17.6f) * expand) * displayDensity
+                if (playerT > .24f && playerT < .58f) {
+                    val fall = LiquidMotion.smooth(.24f, .58f, playerT)
+                    musicHost = true
+                    musicX = sourceX + kotlin.math.sin(fall * Math.PI).toFloat() * 8f * displayDensity
+                    musicY = sourceY + (meetY - sourceY) * fall
+                    musicHalfWidth = 14f * displayDensity
+                    musicHalfHeight = (16f + kotlin.math.sin(fall * Math.PI).toFloat() * 7f) * displayDensity
+                    musicJoin = 12f * displayDensity
+                } else if (playerT >= .58f && playerT < .92f) {
+                    val travel = LiquidMotion.smooth(.30f, .82f, playerT)
+                    musicHost = true
+                    musicX = sourceX
+                    musicY = playerClockSinkY(player, clockY)
+                    val stretch = 1f + kotlin.math.sin(travel * Math.PI).toFloat() * .55f
+                    val radius = 52f * displayDensity * (1f - travel * .55f)
+                    musicHalfWidth = radius / stretch; musicHalfHeight = radius * stretch
+                    musicJoin = 18f * displayDensity
+                }
+            }
+        }
+        if (playerT > 0f) panels[3].apply { left = 0f; right = 0f; top = 0f; bottom = 0f }
         if (sharpTexture == 0) {
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
             return
@@ -182,7 +291,7 @@ class GlassRenderer : GLSurfaceView.Renderer {
                 drawWallpaper()
                 GLES20.glEnable(GLES20.GL_BLEND)
                 GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
-                for (i in 0 until count) if (panels[i].flatness < 0.5f) drawPanel(panels[i])
+                for (i in 0 until count) if (!isLivePanel(panels[i])) drawPanel(panels[i])
                 GLES20.glDisable(GLES20.GL_BLEND)
                 backdropDirty = false
             }
@@ -194,7 +303,7 @@ class GlassRenderer : GLSurfaceView.Renderer {
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
             GLES20.glEnable(GLES20.GL_BLEND)
             GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
-            for (i in 0 until count) if (panels[i].flatness > 0.5f) drawPanel(panels[i])
+            for (i in 0 until count) if (isLivePanel(panels[i])) drawPanel(panels[i])
         } else {
             // Retain a full-quality direct path if an off-screen target is unavailable.
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
@@ -204,25 +313,101 @@ class GlassRenderer : GLSurfaceView.Renderer {
             for (i in 0 until count) drawPanel(panels[i])
         }
         GLES20.glDisable(GLES20.GL_BLEND)
+        exportPanelDirectory?.takeIf { panels[0].right > panels[0].left &&
+            panels[2].right > panels[2].left && !panels[0].musicHost }?.let { directory ->
+            exportPanelDirectory = null
+            runCatching { exportPanelPngs(directory) }
+                .onSuccess { Log.i("GlassAssets", "Exported canyon nav and dock PNGs") }
+                .onFailure { Log.e("GlassAssets", "PNG export failed", it) }
+        }
     }
 
+    private fun exportPanelPngs(directory: File) {
+        exportingPanels = true
+        directory.mkdirs()
+        val framebuffer = IntArray(1)
+        val texture = IntArray(1)
+        GLES20.glGenTextures(1, texture, 0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texture[0])
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_NEAREST)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_NEAREST)
+        GLES30.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES30.GL_RGBA8, surfaceWidth, surfaceHeight,
+            0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
+        GLES30.glGenFramebuffers(1, framebuffer, 0)
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, framebuffer[0])
+        GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0,
+            GLES20.GL_TEXTURE_2D, texture[0], 0)
+        try {
+            check(GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER) == GLES30.GL_FRAMEBUFFER_COMPLETE)
+            bindTexture(0, sharpTexture); bindTexture(1, blurTexture)
+            bindTexture(2, maskTexture); bindTexture(3, normalsTexture)
+            GLES20.glEnable(GLES20.GL_BLEND)
+            GLES20.glBlendFuncSeparate(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA,
+                GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+            val sx = surfaceWidth.toFloat() / max(1, windowWidth)
+            val sy = surfaceHeight.toFloat() / max(1, windowHeight)
+            listOf(0 to "canyon-glass-nav.png", 2 to "canyon-glass-dock.png").forEach { (index, name) ->
+                val panel = panels[index]
+                GLES20.glClearColor(0f, 0f, 0f, 0f)
+                GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+                drawPanel(panel)
+                val l = floor(panel.left * sx).toInt().coerceIn(0, surfaceWidth - 1)
+                val t = floor(panel.top * sy).toInt().coerceIn(0, surfaceHeight - 1)
+                val r = ceil(panel.right * sx).toInt().coerceIn(l + 1, surfaceWidth)
+                val b = ceil(panel.bottom * sy).toInt().coerceIn(t + 1, surfaceHeight)
+                val w = r - l; val h = b - t
+                val pixels = ByteBuffer.allocateDirect(w * h * 4)
+                GLES20.glReadPixels(l, surfaceHeight - b, w, h, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, pixels)
+                val argb = IntArray(w * h)
+                for (y in 0 until h) for (x in 0 until w) {
+                    val offset = (y * w + x) * 4
+                    val alpha = pixels.get(offset + 3).toInt() and 255
+                    fun channel(i: Int): Int = if (alpha == 0) 0 else
+                        (((pixels.get(offset + i).toInt() and 255) * 255 + alpha / 2) / alpha).coerceAtMost(255)
+                    argb[(h - 1 - y) * w + x] = (alpha shl 24) or (channel(0) shl 16) or (channel(1) shl 8) or channel(2)
+                }
+                val bitmap = Bitmap.createBitmap(argb, w, h, Bitmap.Config.ARGB_8888)
+                try { File(directory, name).outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) } }
+                finally { bitmap.recycle() }
+            }
+        } finally {
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+            exportingPanels = false
+            GLES20.glDeleteFramebuffers(1, framebuffer, 0)
+            GLES20.glDeleteTextures(1, texture, 0)
+            GLES20.glClearColor(0f, 0f, 0f, 1f)
+            GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+            GLES20.glDisable(GLES20.GL_BLEND)
+        }
+    }
+
+    private fun isLivePanel(p: GlassPanel): Boolean = p.dynamic || p.musicHost || p.flow > 0f ||
+        p.inputProgress > 0f || p.widgetTransfer >= 0f || p.clockTransfer >= 0f ||
+        (p.maskAmount > .001f && p.maskAmount < .999f)
+
     private fun checkStaticGeometry(count: Int) {
+        var dynamicMask = 0
+        for (i in 0 until count) if (isLivePanel(panels[i])) dynamicMask = dynamicMask or (1 shl i)
+        if (dynamicMask != cachedDynamicMask) {
+            backdropDirty = true
+            cachedDynamicMask = dynamicMask
+        }
         if (count != cachedPanelCount) {
             backdropDirty = true
             cachedPanelCount = count
         }
         for (i in 0 until count) {
             val p = panels[i]
-            if (p.flatness > 0.5f) continue
-            val index = i * 5
+            if (isLivePanel(p)) continue
+            val index = i * 6
             if (staticGeometry[index] != p.left || staticGeometry[index + 1] != p.top ||
                 staticGeometry[index + 2] != p.right || staticGeometry[index + 3] != p.bottom ||
-                staticGeometry[index + 4] != p.cornerRadius
+                staticGeometry[index + 4] != p.cornerRadius || staticGeometry[index + 5] != p.maskAmount
             ) {
                 backdropDirty = true
                 staticGeometry[index] = p.left; staticGeometry[index + 1] = p.top
                 staticGeometry[index + 2] = p.right; staticGeometry[index + 3] = p.bottom
-                staticGeometry[index + 4] = p.cornerRadius
+                staticGeometry[index + 4] = p.cornerRadius; staticGeometry[index + 5] = p.maskAmount
             }
         }
     }
@@ -274,10 +459,52 @@ class GlassRenderer : GLSurfaceView.Renderer {
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
     }
 
+    /** Use the bundled, wallpaper-matched PNG at its native crop. Morphs still shade live. */
+    private fun drawPanelAsset(panel: GlassPanel, hostBase: Boolean = false): Boolean {
+        if ((panel === panels[0] && (drawingWave.amount > 0f || drawingPlayer.progress > 0f)) || exportingPanels || currentWallpaper?.canyonGlass != true || (panel.dynamic && panel !== panels[0]) || (panel.musicHost && !hostBase) ||
+            panel.flow > 0f || panel.inputProgress > 0f || surfaceWidth != 1920 || surfaceHeight != 1080) return false
+        val index = when { panel === panels[0] -> 0; panel === panels[2] -> 2; else -> return false }
+        val texture = if (index == 0) navAssetTexture else dockAssetTexture
+        val program = assetProgram ?: return false
+        if (texture == 0 || program.id == 0) return false
+        val sx = surfaceWidth.toFloat() / max(1, windowWidth)
+        val sy = surfaceHeight.toFloat() / max(1, windowHeight)
+        val l = floor(panel.left * sx); val t = floor(panel.top * sy)
+        val r = ceil(panel.right * sx); val b = ceil(panel.bottom * sy)
+        // Baked refraction is specific to these wallpaper coordinates; other layouts use live glass.
+        if (index == 0 && (l != 730f || t != 60f || r != 1189f || b != 124f)) return false
+        if (index == 2 && (l != 112f || t != 804f || r != 1808f || b != 1020f)) return false
+        program.use()
+        bindTexture(4, texture)
+        GLES20.glUniform1i(program.u("uAsset"), 4)
+        GLES20.glUniform2f(program.u("uScreen"), surfaceWidth.toFloat(), surfaceHeight.toFloat())
+        GLES20.glUniform4f(program.u("uAssetRect"), l, t, r - l, b - t)
+        bindQuad(program, l / surfaceWidth * 2f - 1f, 1f - b / surfaceHeight * 2f,
+            r / surfaceWidth * 2f - 1f, 1f - t / surfaceHeight * 2f)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        if (loggedAssets and (1 shl index) == 0) {
+            Log.i("GlassAssets", "Drawing bundled canyon PNG: " + if (index == 0) "nav" else "dock")
+            loggedAssets = loggedAssets or (1 shl index)
+        }
+        return true
+    }
+
+    private fun playerClockSinkY(player: MusicPlayerFrame, clockY: Float): Float {
+        val sourceY = (player.top + player.bottom) * .5f
+        val meetY = sourceY + (clockY - sourceY) * .54f
+        return if (player.progress < .58f) clockY + (meetY - clockY) * LiquidMotion.smooth(.30f, .58f, player.progress)
+            else meetY + (sourceY - meetY) * LiquidMotion.smooth(.58f, .82f, player.progress)
+    }
+
     private fun drawPanel(panel: GlassPanel) {
-        val program = if (panel.widgetTransfer >= 0f) {
+        val playerClock = panel === panels[1] && drawingPlayer.progress > 0f
+        if (playerClock && drawingPlayer.progress >= .58f) return
+        val clockTransfer = if (playerClock) (drawingPlayer.progress / .30f).coerceIn(0f, 1f) * .43f else panel.clockTransfer
+        if (drawPanelAsset(panel)) return
+        val patchedHost = panel.musicHost && drawPanelAsset(panel, hostBase = true)
+        val program = if (panel.musicHost) musicProgram else if (panel === panels[3]) musicBeadProgram else if (panel.widgetTransfer >= 0f) {
             if (panel.inputProgress >= .999f || panel.widgetTransfer >= .16f) widgetProgram else combinedProgram
-        } else if (panel.clockTransfer >= 0f) clockProgram else glassProgram
+        } else if (clockTransfer >= 0f) clockProgram else glassProgram
         if (program == null) return
         if (program.id == 0 || panel.right <= panel.left || panel.bottom <= panel.top) return
         val sx = if (windowWidth > 0) surfaceWidth.toFloat() / windowWidth else 1f
@@ -299,6 +526,16 @@ class GlassRenderer : GLSurfaceView.Renderer {
         var unionT = (if (hasTrail) min(top, trailT) else if (inputs) min(top, inputCentreY - 64f * inputScale) else top) - pad
         var unionR = (if (hasTrail) max(right, trailR) else if (inputs) max(right, (left + right) / 2f + 254f * inputScale) else right) + pad
         var unionB = (if (hasTrail) max(bottom, trailB) else if (inputs) max(bottom, inputCentreY + 64f * inputScale) else bottom) + pad
+        if (panel.musicHost) {
+            val join = panel.musicJoin * sx + 3f
+            unionL = if (patchedHost) max(unionL, right - (bottom - top) * 1.2f - join)
+                else min(unionL, (panel.musicX - panel.musicHalfWidth) * sx - join)
+            unionR = max(unionR, (panel.musicX + panel.musicHalfWidth) * sx + join)
+            unionT = min(unionT, (panel.musicY - panel.musicHalfHeight) * sy - join)
+            unionB = max(unionB, (panel.musicY + panel.musicHalfHeight) * sy + join)
+        }
+        var clockSinkX = (left + right) * .5f
+        var clockSinkY = (top + bottom) * .5f
         val field = currentMask
         if (panel.flatness > .5f) {
             if (inputs && previousInputProgress <= 0f) inputState.beginTransition()
@@ -332,14 +569,26 @@ class GlassRenderer : GLSurfaceView.Renderer {
             previousWidgetTransfer = panel.widgetTransfer
         }
         if (panel.flatness > .5f) {
-            if (panel.clockTransfer >= 0f) {
+            if (clockTransfer >= 0f) {
                 if (previousClockTransfer < 0f) { clockState.begin(); clockFlow.beginTransition() }
                 val cx = (left + right) * .5f; val cy = (top + bottom) * .5f
                 val mw = max(1f, (maskRight - maskLeft) * sx)
                 val mh = max(1f, (maskBottom - maskTop) * sy)
-                clockState.update(panel.clockTransfer, cx, cy, (right - left) * .5f,
-                    (bottom - top) * .5f, mw, panel.cornerRadius * sx, inputScale)
-                clockFlow.update(panel.clockTransfer, cx, cy, 190f * inputScale, 64f * inputScale,
+                clockState.update(clockTransfer, cx, cy, (right - left) * .5f,
+                    (bottom - top) * .5f, panel.cornerRadius * sx, inputScale)
+                if (playerClock) {
+                    val t = drawingPlayer.progress
+                    val travel = LiquidMotion.smooth(.30f, .82f, t)
+                    val radius = 52f * inputScale * (1f - travel * .55f)
+                    val stretch = 1f + kotlin.math.sin(travel * Math.PI).toFloat() * .55f
+                    clockSinkX = cx + ((drawingPlayer.expandedLeft + drawingPlayer.expandedRight) * .5f * sx - cx) * travel
+                    clockSinkY = playerClockSinkY(drawingPlayer, cy / sy) * sy
+                    clockState.core[0] = radius / stretch
+                    clockState.core[1] = radius * stretch
+                    clockState.core[2] = min(clockState.core[0], clockState.core[1])
+                    for (i in 0..2) clockState.targets[i * 4 + 2] = 52f * inputScale
+                }
+                clockFlow.update((clockTransfer / ClockWidgetState.GATHER_END).coerceIn(0f, 1f), cx, cy, 190f * inputScale, 64f * inputScale,
                     0f, sx, mw, mh, field?.anchors ?: fallbackAnchors,
                     field?.groups ?: fallbackGroups, field?.inkBounds ?: fallbackInkBounds, clockState.targets)
                 val corePad = clockState.core[3] + 4f
@@ -347,18 +596,47 @@ class GlassRenderer : GLSurfaceView.Renderer {
                 unionR = max(clockFlow.right, cx + clockState.core[0] + corePad)
                 unionT = min(clockFlow.top, cy - clockState.core[1] - corePad)
                 unionB = max(clockFlow.bottom, cy + clockState.core[1] + corePad)
+                if (playerClock) {
+                    unionL = min(clockFlow.left, clockSinkX - clockState.core[0] - corePad)
+                    unionR = max(clockFlow.right, clockSinkX + clockState.core[0] + corePad)
+                    unionT = min(clockFlow.top, clockSinkY - clockState.core[1] - corePad)
+                    unionB = max(clockFlow.bottom, clockSinkY + clockState.core[1] + corePad)
+                    if (drawingPlayer.progress >= .30f) {
+                        unionL = clockSinkX - clockState.core[0] - corePad
+                        unionR = clockSinkX + clockState.core[0] + corePad
+                        unionT = clockSinkY - clockState.core[1] - corePad
+                        unionB = clockSinkY + clockState.core[1] + corePad
+                    }
+                }
             }
-            previousClockTransfer = panel.clockTransfer
+            previousClockTransfer = clockTransfer
         }
         program.use()
+        GLES20.glUniform1f(program.u("uPlayerMaterial"), if (panel === panels[0]) LiquidMotion.smooth(.76f, 1f, drawingPlayer.progress) else 0f)
+        val compactHeight = drawingPlayer.bottom - drawingPlayer.top
+        val compactAspect = if (compactHeight > 0f) (drawingPlayer.right - drawingPlayer.left) / compactHeight else 7.17f
+        GLES20.glUniform1f(program.u("uWaveAspect"), compactAspect)
+        val wave = drawingWave
+        GLES20.glUniform4f(program.u("uWave"), wave.energy, wave.time,
+            if (panel === panels[0] && !exportingPanels) wave.amount else 0f, wave.bass)
+        GLES20.glUniform3f(program.u("uWaveColor"), android.graphics.Color.red(wave.color) / 255f,
+            android.graphics.Color.green(wave.color) / 255f, android.graphics.Color.blue(wave.color) / 255f)
+        GLES20.glUniform3f(program.u("uWaveSecondary"), android.graphics.Color.red(wave.secondary) / 255f,
+            android.graphics.Color.green(wave.secondary) / 255f, android.graphics.Color.blue(wave.secondary) / 255f)
+        if (panel.musicHost) {
+            GLES20.glUniform4f(program.u("uMusicDrop"), panel.musicX * sx, panel.musicY * sy,
+                panel.musicHalfWidth * sx, panel.musicHalfHeight * sy)
+            GLES20.glUniform1f(program.u("uMusicJoin"), panel.musicJoin * sx)
+        }
         GLES20.glUniform4f(program.u("uTransfer"), panel.widgetTransfer,
             widgetState.parameters[1], widgetState.parameters[2], widgetState.parameters[3])
         if (panel.widgetTransfer >= 0f) {
             GLES20.glUniform4fv(program.u("uMergeDrops[0]"), 3, widgetState.drops, 0)
             GLES20.glUniform4fv(program.u("uMergeModes[0]"), 3, widgetState.modes, 0)
         }
-        GLES20.glUniform1f(program.u("uClockProgress"), panel.clockTransfer)
-        if (panel.clockTransfer >= 0f) GLES20.glUniform4fv(program.u("uClockCore"), 1, clockState.core, 0)
+        GLES20.glUniform2f(program.u("uClockSink"), clockSinkX, clockSinkY)
+        GLES20.glUniform1f(program.u("uClockProgress"), clockTransfer)
+        if (clockTransfer >= 0f) GLES20.glUniform4fv(program.u("uClockCore"), 1, clockState.core, 0)
         bindQuad(program, unionL / surfaceWidth * 2f - 1f,
             1f - unionB / surfaceHeight * 2f, unionR / surfaceWidth * 2f - 1f,
             1f - unionT / surfaceHeight * 2f)
@@ -368,9 +646,9 @@ class GlassRenderer : GLSurfaceView.Renderer {
         GLES20.glUniform2f(program.u("uShape"), panel.cornerRadius * sx, panel.flatness)
         GLES20.glUniform4f(program.u("uTrail"), trailL, trailT, trailR, trailB)
         GLES20.glUniform1f(program.u("uFlow"), flow)
-        GLES20.glUniform4f(program.u("uInputs"), if (panel.clockTransfer >= 0f) panel.clockTransfer else panel.inputProgress, 190f * inputScale, 64f * inputScale, panel.inputOffsetY * sy)
-        if (inputs || panel.clockTransfer >= 0f) {
-            val liquid = if (panel.clockTransfer >= 0f) clockFlow else inputState
+        GLES20.glUniform4f(program.u("uInputs"), if (clockTransfer >= 0f) clockTransfer else panel.inputProgress, 190f * inputScale, 64f * inputScale, panel.inputOffsetY * sy)
+        if (inputs || clockTransfer >= 0f) {
+            val liquid = if (clockTransfer >= 0f) clockFlow else inputState
             // Motion is constant across this frame: upload it once, rather than
             // recalculating trigonometry and stream geometry in every fragment.
             GLES20.glUniform4fv(program.u("uInputShape"), 1, liquid.shape, 0)
@@ -381,9 +659,12 @@ class GlassRenderer : GLSurfaceView.Renderer {
         }
         GLES20.glUniform4fv(program.u("uClockGroups"), 1, currentMask?.groups ?: fallbackGroups, 0)
         GLES20.glUniform2fv(program.u("uClockAnchors"), 3, currentMask?.anchors ?: fallbackAnchors, 0)
+        GLES20.glUniform1f(program.u("uClockMaterial"), if (panel === panels[0] || panel === panels[2]) 1f else 0f)
         GLES20.glUniform1f(program.u("uMaskAmount"), panel.maskAmount)
         GLES20.glUniform1f(program.u("uDriftScale"), sx)
         GLES20.glUniform1f(program.u("uMaskRange"), ClockDistanceField.RANGE_PX * sx)
+        val maskScale = (maskRight - maskLeft) * sx / max(1, currentMask?.distance?.width ?: 1)
+        GLES20.glUniform1f(program.u("uClockStrokeRadius"), (currentMask?.strokeRadiusPx ?: 20f) * maskScale)
         GLES20.glUniform4f(program.u("uMaskRect"), maskLeft * sx, maskTop * sy,
             (maskRight - maskLeft) * sx, (maskBottom - maskTop) * sy)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
@@ -405,9 +686,20 @@ class GlassRenderer : GLSurfaceView.Renderer {
     }
 
     private fun uploadPendingTextures() {
+        val nextAssets = pendingPanelAssets.getAndSet(null)
+        val assets = nextAssets ?: if (navAssetTexture == 0 || dockAssetTexture == 0) currentPanelAssets else null
+        if (assets != null) {
+            navAssetTexture = upload(assets.nav, navAssetTexture)
+            dockAssetTexture = upload(assets.dock, dockAssetTexture)
+            if (currentPanelAssets !== assets) currentPanelAssets?.let { it.nav.recycle(); it.dock.recycle() }
+            currentPanelAssets = assets
+            backdropDirty = true
+            loggedAssets = 0
+        }
         val nextMask = pendingMask.getAndSet(null)
         val field = nextMask ?: if (maskTexture == 0) currentMask else null
         if (field != null) {
+            backdropDirty = true
             maskTexture = upload(field.distance, maskTexture, liquidLevels = true)
             normalsTexture = upload(field.normals, normalsTexture, liquidLevels = true)
             if (currentMask !== field) currentMask?.recycle()
@@ -442,7 +734,47 @@ class GlassRenderer : GLSurfaceView.Renderer {
     }
 
     companion object {
-        const val MAX_PANELS = 3
+        const val MAX_PANELS = 4
+
+        private fun musicFragment(): String {
+            var source = standardFragment().replace("uniform vec4 uInputShape;",
+                "uniform vec4 uInputShape;\nuniform vec4 uMusicDrop;\nuniform float uMusicJoin;")
+            val start = source.indexOf("vec3 evaluateSurface(")
+            val end = source.indexOf("void main()", start)
+            source = source.replaceRange(start, end, """
+vec3 evaluateSurface(vec2 p) {
+    vec2 centre = 0.5 * (uRect.xy + uRect.zw);
+    vec2 halfSize = 0.5 * (uRect.zw - uRect.xy);
+    vec3 host = roundedSurface(p - centre, halfSize, uShape.x);
+    vec2 dropSize = max(uMusicDrop.zw, vec2(1.0));
+    vec3 drop = roundedSurface(p - uMusicDrop.xy, dropSize, min(dropSize.x, dropSize.y));
+    return liquidUnion(host, drop, max(uMusicJoin, 0.01));
+}
+""")
+            source = source.replace("    vec2 local = px - centre;", """
+    float beadOptics = smoothstep(uRect.z - 12.0 * uDriftScale, uRect.z + 12.0 * uDriftScale, px.x);
+    centre = mix(centre, uMusicDrop.xy, beadOptics);
+    halfSize = mix(halfSize, max(uMusicDrop.zw, vec2(1.0)), beadOptics);
+    vec2 local = px - centre;
+""")
+            // Specialize away clock/card branches instead of evaluating their uniform gates.
+            return source.replace("uShape.y", "0.0")
+                .replace("uniform float uClockMaterial;", "")
+                .replace("uClockMaterial", "(1.0 - beadOptics)")
+        }
+
+        private fun musicBeadFragment(): String {
+            var source = standardFragment().replace("uShape.y", "0.0")
+                .replace("uniform float uClockMaterial;", "").replace("uClockMaterial", "0.0")
+            val start = source.indexOf("vec3 evaluateSurface(")
+            val end = source.indexOf("void main()", start)
+            source = source.replaceRange(start, end, """
+vec3 evaluateSurface(vec2 p) {
+    return roundedSurface(p - 0.5 * (uRect.xy + uRect.zw), 0.5 * (uRect.zw - uRect.xy), uShape.x);
+}
+""")
+            return source
+        }
         // Separate linked programs let the TV's GPU eliminate unused clock/flow
         // branches and registers during the larger widget handoff.
         private fun standardFragment(): String {
@@ -478,37 +810,39 @@ class GlassRenderer : GLSurfaceView.Renderer {
 
         private fun clockWidgetFragment(): String {
             var source = standardFragment().replace("uniform vec4 uInputShape;",
-                "uniform vec4 uInputShape;\nuniform vec4 uClockCore;\nuniform float uClockProgress;")
+                "uniform vec4 uInputShape;\nuniform vec4 uClockCore;\nuniform float uClockProgress;\nuniform vec2 uClockSink;")
             val start = source.indexOf("vec3 evaluateSurface(")
             val end = source.indexOf("void main()", start)
             source = source.replaceRange(start, end, CLOCK_WIDGET_SURFACE)
             val optics = source.indexOf("    if (uShape.y > 0.5 && uInputs.x > 0.0) {")
             val opticsEnd = source.indexOf("    vec2 local = px - centre;", optics)
             source = source.replaceRange(optics, opticsEnd,
-                "    halfSize = mix(uMaskRect.zw * 0.5, halfSize, smoothstep(0.0, 1.0, uClockProgress));\n")
+                "    halfSize = max(uClockCore.xy, vec2(1.0));\n    centre = mix(centre, uClockSink, smoothstep(0.20, 0.43, uClockProgress));\n")
             val clock = source.indexOf("    float clock =")
             val clockEnd = source.indexOf(';', clock)
             return source.replaceRange(clock, clockEnd + 1,
-                "    float clock = 1.0 - smoothstep(0.08, 0.70, uClockProgress);")
+                "    float clock = 1.0 - smoothstep(0.56, 1.0, uClockProgress);")
         }
 
         private const val CLOCK_WIDGET_SURFACE = """
 vec3 evaluateSurface(vec2 p) {
     vec2 centre = 0.5 * (uRect.xy + uRect.zw);
+    vec2 halfSize = max(uClockCore.xy, vec2(1.0));
+    vec2 q = (p - uClockSink) / halfSize;
+    float len = length(q);
+    float metric = min(halfSize.x, halfSize.y);
+    vec3 ellipse = vec3((len - 1.0) * metric, q / max(len, 0.001) / halfSize * metric);
+    vec3 box = roundedSurface(p - uClockSink, halfSize, min(uClockCore.z, metric));
+    vec3 pool = mix(ellipse, box, smoothstep(0.56, 1.0, uClockProgress));
+    // Let the source streams feed one round reservoir, then hold that orb before bloom.
+    // After gathering, evaluate only the reservoir: three coincident drops must not add
+    // ridges or widen the sphere as the card begins to expand.
+    if (uClockProgress >= 0.43) return pool;
     vec3 a = inputSection(p, centre, uClockAnchors[0], vec2(0.0, uClockGroups.y), 0);
     vec3 b = inputSection(p, centre, uClockAnchors[1], uClockGroups.yz, 1);
     vec3 c = inputSection(p, centre, uClockAnchors[2], vec2(uClockGroups.z, 1.0), 2);
     vec3 fronts = liquidUnion(liquidUnion(a, b, uInputShape.y), c, uInputShape.y);
-    vec2 halfSize = max(uClockCore.xy, vec2(1.0));
-    vec2 q = (p - centre) / halfSize;
-    float len = length(q);
-    float metric = min(halfSize.x, halfSize.y);
-    vec3 ellipse = vec3((len - 1.0) * metric, q / max(len, 0.001) / halfSize * metric);
-    vec3 box = roundedSurface(p - centre, halfSize, min(uClockCore.z, metric));
-    vec3 pool = mix(ellipse, box, smoothstep(0.72, 1.0, uClockProgress));
-    // Grow the shared pool from its centre rather than revealing a large
-    // surface only after a fixed, oversized distance offset disappears.
-    pool.x += (1.0 - smoothstep(0.08, 0.42, uClockProgress)) * metric * 1.05;
+    pool.x += (1.0 - smoothstep(0.24, 0.43, uClockProgress)) * metric * 1.05;
     return liquidUnion(fronts, pool, uClockCore.w);
 }
 """
@@ -516,6 +850,19 @@ vec3 evaluateSurface(vec2 p) {
         private const val VERTEX_SRC = """#version 300 es
 in vec2 aPosition;
 void main() { gl_Position = vec4(aPosition, 0.0, 1.0); }
+"""
+        private const val ASSET_FRAGMENT_SRC = """#version 300 es
+precision highp float;
+out vec4 fragColor;
+uniform sampler2D uAsset;
+uniform vec2 uScreen;
+uniform vec4 uAssetRect;
+void main() {
+    vec2 px = vec2(gl_FragCoord.x, uScreen.y - gl_FragCoord.y);
+    vec4 color = texture(uAsset, (px - uAssetRect.xy) / uAssetRect.zw);
+    // Android bitmap uploads contain premultiplied colour; the shared blend expects straight alpha.
+    fragColor = vec4(color.rgb / max(color.a, 0.0001), color.a);
+}
 """
         private const val WALLPAPER_FRAGMENT_SRC = """#version 300 es
 precision highp float;
@@ -537,9 +884,14 @@ void main() {
 precision highp float;
 out vec4 fragColor;
 uniform sampler2D uSharp, uBlur, uMask, uNormals;
+uniform vec4 uWave;
+uniform float uPlayerMaterial, uWaveAspect;
+uniform vec3 uWaveColor, uWaveSecondary;
 uniform vec2 uScreen;
 uniform vec4 uCrop, uRect, uTrail, uMaskRect;
 uniform vec2 uShape;
+uniform float uClockStrokeRadius;
+uniform float uClockMaterial;
 uniform vec4 uInputs, uClockGroups;
 uniform vec2 uClockAnchors[3];
 uniform vec4 uInputShape;
@@ -555,6 +907,147 @@ float screenShade(float y) {
     return 1.0 - top - bottom;
 }
 vec2 texUv(vec2 p) { return (p - uCrop.xy) / uCrop.zw; }
+// The ribbons are part of the scene UNDER the lens. Sample at the same refracted
+// coordinates as the wallpaper, before frost, rim illumination and glass shading.
+vec4 compactWaveAt(vec2 scene) {
+    vec2 size = uRect.zw - uRect.xy;
+    // Travel fills the lens so the original compact paths reach both optical
+    // shoulders. Detail grows less than travel, keeping individual streams clear.
+    float waveHeight = size.y;
+    float compactHeight = min(size.y, size.x / max(uWaveAspect, 1.0));
+    float detailScale = mix(1.0, sqrt(compactHeight / max(size.y, 1.0)), uPlayerMaterial);
+    // The procedural source is valid beyond the glass rectangle. Join the strands
+    // inside the bevel and fade every light component instead of hard-cropping rays.
+    float inset = min(mix(8.0 * uDriftScale, size.x * (8.0 / 459.0), uPlayerMaterial), size.x * 0.04);
+    float sourceX = (scene.x - uRect.x - inset) / max(size.x - inset * 2.0, 1.0);
+    float endFade = smoothstep(0.0, 0.045, sourceX) * (1.0 - smoothstep(0.955, 1.0, sourceX));
+    vec2 uv = vec2(clamp(sourceX, 0.0, 1.0),
+        0.5 + (scene.y - (uRect.y + uRect.w) * 0.5) / max(waveHeight, 1.0));
+    float taper = pow(max(sin(3.14159265 * uv.x), 0.0), 0.85);
+    float h = waveHeight;
+    float aa = 1.2 / h;
+    vec3 base = max(uWaveColor, vec3(0.08));
+    base *= max(1.0, 0.56 / max(max(base.r, base.g), base.b));
+    vec3 secondary = max(uWaveSecondary, vec3(0.08));
+    secondary *= max(1.0, 0.56 / max(max(secondary.r, secondary.g), secondary.b));
+    vec4 result = vec4(0.0);
+    for (int layer = 0; layer < 3; ++layer) {
+        float i = float(layer);
+        float bandEnergy = mix(uWave.x, uWave.w, i * 0.5);
+        float phase = uWave.y * (2.8 + i * 0.48) + i * 1.9;
+        float oscillation = sin(uv.x * 3.14159265 * (2.4 + i * 0.35) - phase) * 0.72
+            + sin(uv.x * 3.14159265 * 4.2 + phase * 0.7) * 0.28;
+        float ribbon = abs(taper * oscillation * (0.28 + bandEnergy * 0.60)) * 0.78 * detailScale;
+        // Distinct streams can swing and cross on beats instead of staying in fixed lanes.
+        // Signed wave motion moves the bright core as well as the outer glow.
+        float streamCentre = 0.50 + taper * ((i - 1.0) * 0.22
+            + oscillation * (0.10 + bandEnergy * 0.30)
+            + sin(uv.x * 6.2831853 - phase * 0.85) * 0.075);
+        if (uPlayerMaterial > 0.0) {
+            // Pull the three streams 25% toward a shared path, retaining their
+            // individual vocal/bass response and crossings inside the cluster.
+            float sharedPhase = uWave.y * 3.28 + 1.9;
+            float sharedOscillation = sin(uv.x * 3.14159265 * 2.75 - sharedPhase) * 0.72
+                + sin(uv.x * 3.14159265 * 4.2 + sharedPhase * 0.7) * 0.28;
+            float clusterOscillation = mix(sharedOscillation, oscillation, 0.75);
+            float drift = mix(sin(uv.x * 6.2831853 - sharedPhase * 0.85),
+                sin(uv.x * 6.2831853 - phase * 0.85), 0.75);
+            // Strong band attacks add height and body; quiet passages stay gathered.
+            float hit = smoothstep(0.35, 0.85, bandEnergy);
+            float clusterCentre = 0.50 + taper * ((i - 1.0) * 0.165
+                + clusterOscillation * (0.085 + bandEnergy * 0.30) * (1.0 + hit * 0.40)
+                + drift * 0.075);
+            streamCentre = mix(streamCentre, clusterCentre, uPlayerMaterial);
+            ribbon *= 1.0 + hit * 0.16 * uPlayerMaterial;
+        }
+        // Translucent light rather than solid leaves: broad soft shoulders,
+        // a luminous inner ridge, and a colored halo all pass through the lens.
+        float y = abs(uv.y - streamCentre);
+        float feather = max(aa, (0.018 + taper * 0.025) * detailScale);
+        float body = 1.0 - smoothstep(max(0.0, ribbon - feather), ribbon + feather, y);
+        float ridgeWidth = max(0.012 * detailScale, ribbon * mix(0.34, 0.42, uPlayerMaterial) + 0.009 * detailScale);
+        float ridgeDistance = (y - ribbon * 0.25) / ridgeWidth;
+        float ridge = exp(-ridgeDistance * ridgeDistance * 1.8);
+        float outside = max(y - ribbon, 0.0) / ((0.025 + taper * 0.025) * detailScale * mix(1.0, 1.08, uPlayerMaterial));
+        float halo = exp(-outside * outside * 2.0) * taper;
+        // Broad overlapping bodies need less white haze in the larger lens.
+        float a = (body * mix(0.18, 0.06, uPlayerMaterial) + ridge * mix(0.30, 0.42, uPlayerMaterial) + halo * mix(0.08, 0.055, uPlayerMaterial)) * uWave.z * endFade;
+        // Primary follows vocal-range energy; secondary follows bass. Middle bridges both.
+        float blend = clamp(i * 0.5 + sin(uv.x * 5.0 + uWave.y * 0.45) * 0.08, 0.0, 1.0);
+        vec3 tint = mix(base, secondary, blend);
+        // A modest chroma lift keeps the same album hues, with less white dilution.
+        // The tiny player's color and glow recipe stays untouched.
+        if (uPlayerMaterial > 0.0) {
+            float luminance = dot(tint, vec3(0.2126, 0.7152, 0.0722));
+            tint = clamp(tint + (tint - vec3(luminance)) * (0.18 * uPlayerMaterial), 0.0, 1.0);
+        }
+        tint = mix(tint, vec3(1.0), mix(0.10, 0.08, uPlayerMaterial) + ridge * mix(0.42, 0.14, uPlayerMaterial));
+        result.rgb = tint * a + result.rgb * (1.0 - a);
+        result.a = a + result.a * (1.0 - a);
+    }
+    return result;
+}
+// Spindle-light profile adapted from Neel Dedkawala's MIT-licensed independent
+// Siri recreation. See assets/licenses/siri-wave-reference.txt. The source stays
+// behind the existing glass; artwork colors and live vocal/bass bands are ours.
+vec4 siriWaveAt(vec2 scene) {
+    vec2 size = max(uRect.zw - uRect.xy, vec2(1.0));
+    vec2 centre = (uRect.xy + uRect.zw) * 0.5;
+    float nx = (scene.x - uRect.x) / size.x;
+    float x = clamp(nx, 0.0, 1.0);
+    float envelope = pow(max(sin(x * 3.14159265), 0.0), 2.8);
+    float fade = smoothstep(0.0, 0.08, nx) * (1.0 - smoothstep(0.92, 1.0, nx));
+    float y = (scene.y - centre.y) / size.y;
+    vec3 primary = max(uWaveColor, vec3(0.02));
+    vec3 secondary = max(uWaveSecondary, vec3(0.02));
+    primary *= max(1.0, 0.85 / max(max(primary.r, primary.g), primary.b));
+    secondary *= max(1.0, 0.85 / max(max(secondary.r, secondary.g), secondary.b));
+    vec3 light = vec3(0.0);
+    float density = 0.0;
+    float intersections = 0.0;
+    for (int layer = 0; layer < 3; ++layer) {
+        float i = float(layer);
+        float band = mix(uWave.x, uWave.w, i * 0.5);
+        float hit = smoothstep(0.15, 0.85, band);
+        float layerWeight = layer == 1 ? 0.72 : (layer == 0 ? 1.30 : 1.22);
+        float harmonic = 1.0 + 0.12 * sin(uWave.y * 1.5 + i * 1.3);
+        float amplitude = (0.018 + hit * 0.145) * envelope * layerWeight * harmonic;
+        float phase = (x - 0.5) * 3.2 - uWave.y * 2.7 - i * 1.4;
+        float crest = sin(phase);
+        float waveY = crest * amplitude;
+        float distance = abs(y + waveY);
+        float thickness = max(0.7 / size.y, (0.010 + hit * 0.019) * envelope * layerWeight * 1.30);
+        // A filled luminous body with a power-law falloff, rather than a line
+        // outline or Gaussian thread. Layer intersections naturally fuse in light.
+        float field = pow(clamp(thickness / (distance + thickness * 0.32), 0.0, 1.0), 1.5) * fade;
+        // On a rising audio swell the light forks through the middle: the original
+        // crest climbs while a slightly divergent branch holds the flowing course.
+        // Both paths share the spindle envelope, so their tips always rejoin.
+        float courseY = crest * (0.008 + hit * 0.018) * envelope * layerWeight
+            + sin((x - 0.5) * 2.0 + uWave.y * 0.8 + i * 0.4) * envelope * 0.008;
+        float courseDistance = abs(y + courseY);
+        float courseThickness = thickness * 0.85;
+        float courseField = pow(clamp(courseThickness / (courseDistance + courseThickness * 0.32), 0.0, 1.0), 1.5) * fade;
+        float fork = smoothstep(0.12, 0.55, hit) * smoothstep(0.15, 0.65, crest);
+        // Max keeps a joining branch from doubling the brightness into white fog.
+        field = max(field, courseField * fork * 0.85);
+        vec3 tint = mix(primary, secondary, i * 0.5);
+        float luminance = dot(tint, vec3(0.2126, 0.7152, 0.0722));
+        tint = clamp(tint + (tint - vec3(luminance)) * 0.28, 0.0, 1.0);
+        light += field * tint;
+        density += field;
+        intersections += 1.0 - smoothstep(thickness, thickness * 2.2, distance);
+    }
+    float fusion = smoothstep(2.2, 3.0, density) * smoothstep(2.2, 2.9, intersections);
+    light = mix(light, vec3(2.4), fusion * 0.45);
+    // Emit light through the lens; do not average the colors into a grey ribbon.
+    return vec4(light * 0.48 * uWave.z, min(density * 0.08, 0.24) * uWave.z);
+}
+vec4 waveAt(vec2 scene) {
+    if (uPlayerMaterial <= 0.001) return compactWaveAt(scene);
+    if (uPlayerMaterial >= 0.999) return siriWaveAt(scene);
+    return mix(compactWaveAt(scene), siriWaveAt(scene), uPlayerMaterial);
+}
 // Distance and analytic derivative travel together. One evaluation replaces the
 // five full shape evaluations previously needed for finite-difference normals.
 vec3 roundedSurface(vec2 p, vec2 halfSize, float radius) {
@@ -762,40 +1255,72 @@ void main() {
     float card = step(0.5, uShape.y) * (1.0 - step(1.5, uShape.y));
     float progress = 1.0 - uMaskAmount;
     float clock = card * (1.0 - smoothstep(0.55, 1.0, progress)) * (1.0 - uInputs.x) * (uTransfer.x < 0.0 ? 1.0 : 0.0);
+    // Both stationary pills borrow the clock material without borrowing its glyph geometry.
+    float clockMaterial = max(clock, uClockMaterial);
+    float gentleBody = max(card, uClockMaterial);
     // One optical recipe for the clock, navigation pill, dock, and expanded widget.
     // Scale only the bevel to fit each silhouette rather than changing the material.
-    float panelBand = min(uShape.x * 1.6, min(halfSize.x, halfSize.y) * 0.68);
-    float band = mix(panelBand, 30.0 * uDriftScale, clock);
-    float edgeDepth = clamp(-dist / max(band, 1.0), 0.0, 1.0);
+    float panelBand = min(uShape.x * 1.6, min(halfSize.x, halfSize.y) * mix(0.92, 0.68, card));
+    float band = mix(panelBand, 30.0 * uDriftScale, clockMaterial);
+    // Each side gets a round optical shoulder. The strongest bend sits 20% of
+    // the full thickness inward (0.4 of its half-width), then fades before the
+    // centre ridge where opposing normals used to produce a pointed seam.
+    float opticalRadius = mix(min(halfSize.x, halfSize.y), max(uClockStrokeRadius, 1.0), clock);
+    opticalRadius = mix(opticalRadius, min(halfSize.x, halfSize.y) * 0.58, uPlayerMaterial);
+    float edgeDepth = clamp(-dist / max(opticalRadius, 1.0), 0.0, 1.0);
     float rim = 1.0 - edgeDepth;
+    float roundedBend = smoothstep(0.0, 0.4, edgeDepth) * (1.0 - smoothstep(0.4, 1.0, edgeDepth));
     // A curved clear lens: the sharp backdrop bends strongly in the bevel, then
     // relaxes inside the glass. Blurring that sample would erase the refraction.
     float flex = sin(progress * 3.14159265) * card;
-    float lensPower = min(30.0 * uDriftScale, band * 1.25) * (1.0 + flex * 0.12);
+    float lensPower = min(mix(48.0, 30.0, gentleBody) * uDriftScale, band * 1.65) * (1.0 + flex * 0.12) * mix(1.0, 1.55, uPlayerMaterial);
     vec2 nd = local / halfSize;
     float warp = (1.0 + 0.12 * min(dot(nd, nd) * 0.5, 1.0)) / 1.06;
-    vec2 refracted = centre + local * warp + normal * lensPower * sin(rim * 1.5707963);
+    vec2 refracted = centre + local * warp + normal * lensPower * roundedBend;
     vec2 uv = texUv(refracted);
     vec3 clearGlass = texture(uSharp, uv).rgb;
     // Subtle spectral separation only at the bevel.
-    vec2 dispersion = normal * rim * rim * 1.15 * uDriftScale / uCrop.zw;
+    vec2 dispersion = normal * roundedBend * 1.15 * uDriftScale / uCrop.zw;
     clearGlass.r = texture(uSharp, uv + dispersion).r;
     clearGlass.b = texture(uSharp, uv - dispersion).b;
     vec3 blurred = texture(uBlur, uv).rgb;
-    float frost = mix(0.12, 0.035, clock);
+    if (uWave.z > 0.0) {
+        // The Siri recreation bends wave rays toward the interior at the edge.
+        // This pulls the centre light into BOTH optical shoulders without forcing
+        // the source to wander wildly or stretching its glow into a foggy sheet.
+        vec2 wavePoint = mix(refracted, centre + local * warp - normal * lensPower * roundedBend, uPlayerMaterial);
+        vec4 wave = waveAt(wavePoint);
+        vec4 softWave = wave;
+        if (uPlayerMaterial < 0.999) {
+            vec4 compactSoft = (waveAt(wavePoint + vec2(0.0, 2.2 * uDriftScale))
+                + waveAt(wavePoint - vec2(0.0, 2.2 * uDriftScale)) + wave) / 3.0;
+            softWave = mix(compactSoft, wave, uPlayerMaterial);
+        }
+        // Luminous artwork color retains its hue under the top wallpaper scrim.
+        float exposure = max(screenShade(centre.y / uScreen.y), 0.2);
+        clearGlass = clearGlass * (1.0 - wave.a) + wave.rgb / exposure;
+        blurred = blurred * (1.0 - softWave.a) + softWave.rgb / exposure;
+    }
+    // One additional10 percentage points of frost across every live glass variant.
+    // Stationary PNGs are re-exported from this same recipe.
+    float frost = clamp(mix(mix(0.40, mix(0.22, 0.20, clock), card), 0.20, uClockMaterial) + 0.10, 0.0, 1.0);
     vec3 color = mix(clearGlass, blurred, frost);
     // A slight clear dimming supports white navigation labels without a grey fill.
-    color *= mix(0.94, 1.0, clock);
+    color *= mix(0.94, 1.0, clockMaterial);
     float shadow = pow(rim, 3.0) * 0.20;
     color *= 1.0 - shadow;
-    color = mix(color, vec3(1.0), 0.018);
+    // A soft illuminated body and broad bevel make the lens visible over a quiet photo.
+    color = mix(color, vec3(0.93, 0.96, 1.0), mix(0.075, 0.018, gentleBody));
     float light = dot(normal, normalize(vec2(-0.65, -0.76)));
     float highlight = pow(max(light, 0.0), 2.0);
     float edge = 1.0 - smoothstep(0.6, 2.0 * uDriftScale, abs(dist));
     float reflection = 0.24 + highlight * 0.58;
     color = mix(color, vec3(1.0), edge * reflection);
     color += vec3(0.10, 0.11, 0.12) * highlight * pow(rim, 5.0);
-    fragColor = vec4(color * screenShade(px.y / uScreen.y), cover);
+    color += vec3(0.14, 0.15, 0.17) * highlight * pow(rim, 2.0) * (1.0 - gentleBody);
+    // Keep both pills evenly exposed instead of adding a sun-like top wash.
+    float shade = mix(screenShade(px.y / uScreen.y), screenShade(centre.y / uScreen.y), uClockMaterial);
+    fragColor = vec4(color * shade, cover);
 }
 """
     }

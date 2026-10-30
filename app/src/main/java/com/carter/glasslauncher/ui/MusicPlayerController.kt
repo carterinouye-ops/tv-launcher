@@ -1,0 +1,298 @@
+package com.carter.glasslauncher.ui
+
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
+import android.content.Context
+import android.graphics.*
+import android.graphics.drawable.GradientDrawable
+import android.media.session.PlaybackState
+import android.opengl.GLSurfaceView
+import android.text.TextUtils
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.View
+import android.view.animation.LinearInterpolator
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.TextView
+import com.carter.glasslauncher.gl.GlassRenderer
+import com.carter.glasslauncher.gl.MusicPlayerFrame
+import com.carter.glasslauncher.ui.view.SegmentedNav
+import kotlin.math.abs
+
+/** The existing music island expands after receiving the clock's liquid reservoir. */
+class MusicPlayerController(
+    private val root: FrameLayout,
+    private val nav: SegmentedNav,
+    private val clock: View,
+    private val dot: View,
+    private val renderer: GlassRenderer,
+    private val surface: GLSurfaceView,
+    private val observer: MusicPlaybackObserver,
+    private val prepareClock: () -> Unit,
+    private val clockReady: () -> Boolean,
+    private val onActiveChanged: (Boolean) -> Unit,
+    private val focusDock: () -> Unit
+) {
+    private val context = root.context
+    private val density = root.resources.displayMetrics.density
+    private fun dp(value: Float) = (value * density).toInt()
+    private val panel = FrameLayout(context).apply {
+        visibility = View.GONE
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+        contentDescription = "Music player"
+    }
+    private val art = ImageView(context).apply {
+        scaleType = ImageView.ScaleType.CENTER_CROP
+        background = GradientDrawable().apply { setColor(0x332E3D59); cornerRadius = dp(14f).toFloat() }
+        clipToOutline = true
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+    private val title = label(16f, Color.WHITE)
+    private val artist = label(12f, 0xDDE6EAF0.toInt())
+    private val previous = PlayerButton(context, "previous")
+    private val toggle = PlayerButton(context, "toggle")
+    private val next = PlayerButton(context, "next")
+    private val close = PlayerButton(context, "close")
+    private val controls = listOf(previous, toggle, next, close)
+    private var current: MusicPlaybackObserver.Playing? = null
+    private var animator: ValueAnimator? = null
+    private var progress = 0f
+    private var geometry = MusicPlayerFrame()
+    private var generation = 0
+    private var toDock = false
+    var isActive = false
+        private set
+    private var opening = false
+
+    init {
+        root.addView(panel, FrameLayout.LayoutParams(dp(420f), dp(140f)))
+        panel.addView(art, params(96f, 96f, 22f, 22f))
+        panel.addView(title, params(236f, 28f, 136f, 19f))
+        panel.addView(artist, params(236f, 23f, 136f, 49f))
+        panel.addView(previous, params(48f, 46f, 143f, 80f))
+        panel.addView(toggle, params(52f, 46f, 205f, 80f))
+        panel.addView(next, params(48f, 46f, 271f, 80f))
+        panel.addView(close, params(30f, 30f, 379f, 10f))
+        previous.setOnClickListener { observer.transport("previous") }
+        toggle.setOnClickListener { observer.transport("toggle") }
+        next.setOnClickListener { observer.transport("next") }
+        close.setOnClickListener { close() }
+        controls.forEach { button ->
+            button.id = View.generateViewId()
+            button.setOnKeyListener { _, key, event ->
+                if (event.action != KeyEvent.ACTION_DOWN) false else when (key) {
+                    KeyEvent.KEYCODE_DPAD_DOWN -> { toDock = true; close(); true }
+                    KeyEvent.KEYCODE_DPAD_UP -> { close.requestFocus(); true }
+                    KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                        val enabled = controls.filter { it.isEnabled }
+                        val index = enabled.indexOf(button)
+                        val delta = if (key == KeyEvent.KEYCODE_DPAD_LEFT) -1 else 1
+                        enabled.getOrNull((index + delta).coerceIn(0, enabled.lastIndex))?.requestFocus()
+                        true
+                    }
+                    else -> false
+                }
+            }
+        }
+    }
+
+    private fun label(size: Float, color: Int) = TextView(context).apply {
+        textSize = size; setTextColor(color); includeFontPadding = false
+        setSingleLine(true); ellipsize = TextUtils.TruncateAt.END; gravity = Gravity.CENTER_VERTICAL
+        setShadowLayer(dp(1.5f).toFloat(), 0f, dp(.5f).toFloat(), 0xAA000000.toInt())
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+    private fun params(w: Float, h: Float, x: Float, y: Float) =
+        FrameLayout.LayoutParams(dp(w), dp(h)).apply { leftMargin = dp(x); topMargin = dp(y) }
+
+    fun bind(state: MusicPlaybackObserver.Playing?) {
+        current = state
+        if (state == null) { if (isActive) close(); return }
+        title.text = state.title.ifBlank { "Music" }; artist.text = state.artist
+        art.setImageBitmap(state.artwork)
+        toggle.paused = !state.isPlaying
+        toggle.contentDescription = if (state.isPlaying) "Pause" else "Play"
+        fun available(action: Long) = state.actions and action != 0L
+        previous.isEnabled = available(PlaybackState.ACTION_SKIP_TO_PREVIOUS)
+        next.isEnabled = available(PlaybackState.ACTION_SKIP_TO_NEXT)
+        toggle.isEnabled = available(if (state.isPlaying) PlaybackState.ACTION_PAUSE else PlaybackState.ACTION_PLAY) || available(PlaybackState.ACTION_PLAY_PAUSE)
+        controls.forEach {
+            it.alpha = if (it.isEnabled) 1f else .35f
+            val focusable = it.isEnabled && progress >= .999f
+            it.isFocusable = focusable
+            it.isFocusableInTouchMode = focusable
+        }
+        close.contentDescription = "Close music player"
+        panel.contentDescription = "Music player: ${state.title}, ${state.artist}"
+    }
+
+    fun open() {
+        if (current == null || isActive || nav.width == 0) return
+        isActive = true; opening = true; toDock = false
+        onActiveChanged(true)
+        prepareClock()
+        val ticket = ++generation
+        val started = android.os.SystemClock.uptimeMillis()
+        val ready = object : Runnable {
+            override fun run() {
+                if (ticket != generation || !isActive) return
+                if (!clockReady()) {
+                    if (android.os.SystemClock.uptimeMillis() - started < 2500L) { root.postDelayed(this, 16L); return }
+                    stop(); return
+                }
+                measure()
+                panel.visibility = View.VISIBLE
+                animateTo(1f)
+            }
+        }
+        root.post(ready)
+    }
+
+    private fun measure() {
+        val rootPos = IntArray(2); val pos = IntArray(2)
+        root.getLocationInWindow(rootPos); nav.getLocationInWindow(pos)
+        val l = (pos[0] - rootPos[0]).toFloat(); val t = (pos[1] - rootPos[1]).toFloat()
+        val width = minOf(dp(420f), root.width - dp(48f))
+        val x = (root.width - width) / 2f
+        val playerTop = t
+        geometry = MusicPlayerFrame(0f, l, t, l + nav.width, t + nav.height,
+            x, playerTop, x + width, playerTop + dp(140f))
+        panel.layoutParams = FrameLayout.LayoutParams(width, dp(140f)).apply { leftMargin = x.toInt(); topMargin = playerTop.toInt() }
+    }
+
+    fun close(): Boolean {
+        if (!isActive) return false
+        generation++; opening = false
+        if (progress <= 0f) { finishClose(); return true }
+        animateTo(0f)
+        return true
+    }
+
+    private fun animateTo(end: Float) {
+        animator?.cancel()
+        controls.forEach { it.isFocusable = false }
+        if (!ValueAnimator.areAnimatorsEnabled()) {
+            apply(end)
+            if (end == 0f) finishClose() else finishOpen()
+            return
+        }
+        animator = ValueAnimator.ofFloat(progress, end).apply {
+            duration = ((if (end > progress) 2200L else 1900L) * abs(end - progress)).toLong().coerceAtLeast(180L)
+            interpolator = LinearInterpolator()
+            addUpdateListener { apply(it.animatedValue as Float) }
+            addListener(object : AnimatorListenerAdapter() {
+                private var cancelled = false
+                override fun onAnimationCancel(animation: Animator) { cancelled = true }
+                override fun onAnimationEnd(animation: Animator) {
+                    if (cancelled) return
+                    if (end == 0f) finishClose() else finishOpen()
+                }
+            })
+            start()
+        }
+    }
+
+    private fun apply(t: Float) {
+        progress = t
+        renderer.musicPlayer = geometry.copy(progress = t)
+        val reveal = smooth(.86f, 1f, t)
+        panel.alpha = reveal
+        panel.translationY = dp(7f) * (1f - reveal)
+        nav.alpha = 1f - smooth(.18f, .38f, t)
+        dot.alpha = 1f - smooth(0f, .18f, t)
+        dot.isFocusable = t <= 0f
+        dot.isClickable = t <= 0f
+        clock.alpha = 1f - smooth(0f, .12f, t)
+        surface.requestRender()
+    }
+
+    private fun finishOpen() {
+        opening = false
+        bind(current)
+        val target = if (toggle.isEnabled) toggle else close
+        val focused = target.requestFocusFromTouch()
+        android.util.Log.i("MusicPlayer", "Expanded, control focus=$focused")
+    }
+    private fun finishClose() {
+        panel.visibility = View.GONE
+        nav.alpha = 1f; dot.alpha = 1f; dot.isClickable = true; clock.alpha = 1f
+        progress = 0f; isActive = false
+        renderer.musicPlayer = geometry.copy(progress = 0f)
+        onActiveChanged(false)
+        if (toDock) focusDock() else nav.focusPrimary()
+        surface.requestRender()
+    }
+    fun stop() {
+        generation++; animator?.cancel(); animator = null
+        val wasActive = isActive
+        progress = 0f; isActive = false; opening = false
+        panel.visibility = View.GONE; nav.alpha = 1f; dot.alpha = 1f; dot.isClickable = true; clock.alpha = 1f
+        renderer.musicPlayer = MusicPlayerFrame()
+        if (wasActive) onActiveChanged(false)
+        surface.requestRender()
+    }
+    private fun smooth(a: Float, b: Float, value: Float): Float {
+        val t = ((value - a) / (b - a)).coerceIn(0f, 1f)
+        return t * t * (3f - 2f * t)
+    }
+}
+
+/** Native vector controls with clear remote focus; icons remain sharp above the glass. */
+private class PlayerButton(context: Context, private val kind: String) : View(context) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val path = Path()
+    var paused = false
+        set(value) { field = value; invalidate() }
+    init {
+        isClickable = true; isFocusable = true; isFocusableInTouchMode = true
+        contentDescription = when (kind) { "previous" -> "Previous track"; "next" -> "Next track"; "close" -> "Close music player"; else -> "Pause" }
+    }
+    override fun onFocusChanged(gain: Boolean, direction: Int, old: Rect?) { super.onFocusChanged(gain, direction, old); invalidate() }
+    override fun onDraw(canvas: Canvas) {
+        val w = width.toFloat(); val h = height.toFloat()
+        // Unbacked glyphs: no dark fill in resting, pressed or focused states.
+        if (hasFocus()) {
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = resources.displayMetrics.density * .75f
+            paint.color = 0x70FFFFFF
+            canvas.drawRoundRect(2f, 2f, w - 2f, h - 2f, minOf(w,h) * .42f, minOf(w,h) * .42f, paint)
+        }
+        canvas.save(); canvas.translate(w * .5f, h * .5f)
+        val s = minOf(w, h) * .28f
+        paint.color = Color.WHITE; paint.style = Paint.Style.FILL
+        if (kind == "close") {
+            val half = minOf(w, h) * .22f
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = resources.displayMetrics.density * 1.6f
+            paint.strokeCap = Paint.Cap.ROUND
+            canvas.drawLine(-half,-half,half,half,paint)
+            canvas.drawLine(half,-half,-half,half,paint)
+        } else if (kind == "toggle" && !paused) {
+            canvas.drawRoundRect(-s*.62f,-s,-s*.22f,s,s*.20f,s*.20f,paint)
+            canvas.drawRoundRect(s*.22f,-s,s*.62f,s,s*.20f,s*.20f,paint)
+        } else if (kind == "toggle") {
+            triangle(canvas, -s * .66f, s * .92f, s)
+        } else {
+            if (kind == "previous") canvas.scale(-1f,1f)
+            // Rounded, touching double triangles like the reference; no end bar.
+            triangle(canvas, -s * 1.10f, 0f, s * .68f)
+            triangle(canvas, 0f, s * 1.10f, s * .68f)
+        }
+        canvas.restore()
+    }
+
+    private fun triangle(canvas: Canvas, left: Float, right: Float, halfHeight: Float) {
+        val r = halfHeight * .22f
+        path.rewind()
+        path.moveTo(left, -halfHeight + r)
+        path.quadTo(left, -halfHeight, left + r, -halfHeight + r * .35f)
+        path.lineTo(right - r, -r * .6f)
+        path.quadTo(right, 0f, right - r, r * .6f)
+        path.lineTo(left + r, halfHeight - r * .35f)
+        path.quadTo(left, halfHeight, left, halfHeight - r)
+        path.close()
+        canvas.drawPath(path, paint)
+    }
+}

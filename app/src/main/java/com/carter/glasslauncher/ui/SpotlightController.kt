@@ -59,6 +59,7 @@ class SpotlightController(
 
     /** Latest spotlight shown, so a repeat hover on the same app does not re-animate. */
     private var boundKey: String? = null
+    private var boundArtwork: android.graphics.Bitmap? = null
 
     init {
         artFrame.outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
@@ -73,8 +74,9 @@ class SpotlightController(
             return
         }
         val key = "${spotlight.show}|${spotlight.minutesLeft}|${spotlight.continueWatching}"
-        if (key != boundKey) {
+        if (key != boundKey || spotlight.artwork !== boundArtwork) {
             boundKey = key
+            boundArtwork = spotlight.artwork
             bind(spotlight)
         }
         if (!expanded) { liquidClock = !inputHandoff; morph(toExpanded = true) }
@@ -82,6 +84,7 @@ class SpotlightController(
 
     fun showFromInputs(spotlight: Spotlight) {
         boundKey = "${spotlight.show}|${spotlight.minutesLeft}|${spotlight.continueWatching}"
+        boundArtwork = spotlight.artwork
         bind(spotlight)
         animator?.cancel(); animator = null
         morphProgress = 0f
@@ -137,7 +140,7 @@ class SpotlightController(
         if (toExpanded) spotlightContent.visibility = View.VISIBLE
         spotlightContent.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         animator = ValueAnimator.ofFloat(start, target).apply {
-            duration = ((if (inputHandoff || liquidClock) 900L else MORPH_MS) * kotlin.math.abs(target - start)).toLong().coerceAtLeast(120L)
+            duration = ((if (liquidClock) 1100L else if (inputHandoff) 900L else MORPH_MS) * kotlin.math.abs(target - start)).toLong().coerceAtLeast(120L)
             interpolator = if (inputHandoff || liquidClock) LinearInterpolator() else PathInterpolator(0.34f, 0f, 0.18f, 1f)
             addUpdateListener {
                 applyMorph(it.animatedValue as Float)
@@ -166,9 +169,15 @@ class SpotlightController(
         morphProgress = progress
         // Gather the digits first; the panel starts growing only once pools have joined.
         val size = if (inputHandoff || liquidClock) 1f else smoothStep(progress, 0.30f, 1f)
-        card.layoutParams = card.layoutParams.apply {
-            width = lerp(compactWidth, expandedWidth, size)
-            height = lerp(compactHeight, expandedHeight, size)
+        val width = lerp(compactWidth, expandedWidth, size)
+        val height = lerp(compactHeight, expandedHeight, size)
+        val params = card.layoutParams
+        // Clock/orb and HDMI handoffs keep the same layout rectangle. Invalidating it
+        // every frame needlessly measures and lays out the entire launcher hierarchy.
+        if (params.width != width || params.height != height) {
+            params.width = width
+            params.height = height
+            card.layoutParams = params
         }
         // The clock is entirely shader glass. Reveal widget content after its surface forms.
         clockContent.alpha = 1f

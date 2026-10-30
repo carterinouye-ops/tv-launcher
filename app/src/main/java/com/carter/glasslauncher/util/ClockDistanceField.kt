@@ -8,7 +8,7 @@ import kotlin.math.roundToInt
 object ClockDistanceField {
     const val RANGE_PX = 128f
 
-    data class Field(val distance: Bitmap, val normals: Bitmap, val groups: FloatArray, val anchors: FloatArray, val inkBounds: FloatArray) {
+    data class Field(val distance: Bitmap, val normals: Bitmap, val groups: FloatArray, val anchors: FloatArray, val inkBounds: FloatArray, val strokeRadiusPx: Float) {
         fun recycle() {
             distance.recycle()
             normals.recycle()
@@ -86,6 +86,22 @@ object ClockDistanceField {
             floatArrayOf(inkLeft.toFloat() / width, inkTop.toFloat() / height,
                 inkRight.toFloat() / width, inkBottom.toFloat() / height)
             else floatArrayOf(0f, 0f, 1f, 1f)
+        // Estimate the monoline stroke's half-width from the upper interior depths.
+        // Measuring ink thickness (rather than the whole clock rectangle) lets the lens
+        // round off before opposing normals meet at the centre of a numeral stroke.
+        val depths = IntArray(512)
+        var inkCount = 0
+        for (distance in signed) if (distance < 0f) {
+            depths[(-distance * 2f).roundToInt().coerceIn(0, depths.lastIndex)]++
+            inkCount++
+        }
+        val threshold = (inkCount * .95f).roundToInt().coerceAtLeast(1)
+        var accumulated = 0
+        var strokeRadius = 1f
+        for (i in depths.indices) {
+            accumulated += depths[i]
+            if (accumulated >= threshold) { strokeRadius = (i * .5f / .95f).coerceAtLeast(1f); break }
+        }
         val normals = IntArray(pixels.size)
         // Cache the field derivatives once per clock update. Each rendered fragment
         // can then read its gradient instead of evaluating the whole morph four times.
@@ -107,7 +123,7 @@ object ClockDistanceField {
         return Field(
             Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888),
             Bitmap.createBitmap(normals, width, height, Bitmap.Config.ARGB_8888),
-            groupEdges.copyOf(), anchors, inkBounds
+            groupEdges.copyOf(), anchors, inkBounds, strokeRadius
         )
     }
 

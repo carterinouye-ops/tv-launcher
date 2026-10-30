@@ -44,6 +44,8 @@ class WallpaperController(
     private val scope = CoroutineScope(Dispatchers.Main)
     private var job: Job? = null
 
+    val usesCanyonGlass: Boolean get() = index >= 0 && WALLPAPERS[index] == R.drawable.wallpaper_canyon
+
     private var index = -1
     private var topIsFront = false
     private var currentTint = Color.TRANSPARENT
@@ -82,7 +84,7 @@ class WallpaperController(
         job?.cancel()
         job = scope.launch {
             val bitmap = withContext(Dispatchers.IO) { decode(res) } ?: return@launch
-            val primary = withContext(Dispatchers.Default) {
+            val primary = if (res == R.drawable.wallpaper_canyon) Color.TRANSPARENT else withContext(Dispatchers.Default) {
                 runCatching { PaletteUtils.extractAccentColor(bitmap) }.getOrNull()
             } ?: Color.TRANSPARENT
 
@@ -106,7 +108,9 @@ class WallpaperController(
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeResource(context.resources, res, bounds)
         var sample = 1
-        while (bounds.outWidth / sample > metrics.widthPixels * 2) sample *= 2
+        // Avoid keeping a 4K decode for a 1080p panel; preserve the photo's full framing.
+        while (bounds.outWidth / (sample * 2) >= metrics.widthPixels &&
+            bounds.outHeight / (sample * 2) >= metrics.heightPixels) sample *= 2
         return runCatching {
             BitmapFactory.decodeResource(
                 context.resources, res,
@@ -149,11 +153,11 @@ class WallpaperController(
         private const val TINT_ALPHA = 46 // ~18%
 
         /**
-         * macOS "Golden Gate" (day). The other wallpapers are still bundled -- add them
-         * back to this array to restore the slow rotation.
+         * User-selected canyon photograph is the default for 2.0 development.
+         * Other wallpapers stay bundled, with automatic rotation disabled.
          */
         private val WALLPAPERS = intArrayOf(
-            R.drawable.wallpaper_goldengate
+            R.drawable.wallpaper_canyon
         )
     }
 }

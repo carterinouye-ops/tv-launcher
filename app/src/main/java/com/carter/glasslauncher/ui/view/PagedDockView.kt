@@ -1,6 +1,7 @@
 package com.carter.glasslauncher.ui.view
 
 import android.content.Context
+import android.graphics.Canvas
 import android.util.AttributeSet
 import android.view.KeyEvent
 import android.view.View
@@ -134,11 +135,14 @@ class PagedDockView @JvmOverloads constructor(
         // is driven by how far the row sits from a page boundary (see
         // [horizontalFadingEdgeStrength]), so this only shows while a page is in flight and
         // the resting row stays perfectly crisp.
-        isHorizontalFadingEdgeEnabled = true
+        // View.draw applies the fading-edge content clip even at zero strength. Keep it
+        // off while settled so the focused tile can use our padding overflow allowance.
+        isHorizontalFadingEdgeEnabled = false
         setFadingEdgeLength(dp(FADE_EDGE_DP).toInt())
 
         addOnScrollListener(object : OnScrollListener() {
             override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+                isHorizontalFadingEdgeEnabled = newState != SCROLL_STATE_IDLE
                 if (newState != SCROLL_STATE_IDLE) return
                 settleNow()
                 flushPendingFocus()
@@ -166,6 +170,30 @@ class PagedDockView @JvmOverloads constructor(
                 if (view.hasFocus()) requestFocus()
             }
         })
+    }
+
+    /**
+     * RecyclerView's padding clip also cuts off the scale animation at the first and last
+     * slots. Let items on the visible page draw into the dock padding, including their
+     * focus/return animations; keep neighbouring-page items inside the content clip.
+     * The outer view bounds still contain the tile and its shadow inside the dock.
+     */
+    override fun drawChild(canvas: Canvas, child: View, drawingTime: Long): Boolean {
+        // Base the clip on the item's layout, not its animated focus state: Android can
+        // reuse the parent's display list while a child scales on the render thread.
+        val center = child.left + child.width / 2
+        val onPage = center >= paddingLeft && center < width - paddingRight
+        val save = canvas.save()
+        return try {
+            if (onPage) {
+                canvas.clipRect(0, 0, width, height)
+            } else {
+                canvas.clipRect(paddingLeft, 0, width - paddingRight, height)
+            }
+            super.drawChild(canvas, child, drawingTime)
+        } finally {
+            canvas.restoreToCount(save)
+        }
     }
 
     /**
@@ -430,7 +458,7 @@ class PagedDockView @JvmOverloads constructor(
     }
 
     companion object {
-        private const val SCROLL_MS = 260
+        private const val SCROLL_MS = 180
         private const val FADE_EDGE_DP = 34f
 
         /** Fraction of a page over which the edge fade reaches full strength. */

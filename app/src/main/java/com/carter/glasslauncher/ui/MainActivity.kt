@@ -12,6 +12,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import com.carter.glasslauncher.R
+import com.carter.glasslauncher.BuildConfig
 import com.carter.glasslauncher.data.AccentColorCache
 import android.opengl.GLSurfaceView
 import android.view.View
@@ -55,6 +56,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var episodeNews: EpisodeNewsRepository
     private lateinit var episodeArt: TmdbArtworkRepository
     private lateinit var spotlightController: SpotlightController
+    private lateinit var musicObserver: MusicPlaybackObserver
+    private lateinit var musicPlayer: MusicPlayerController
+    private lateinit var musicIsland: MusicIslandController
 
     private val glassRenderer = GlassRenderer()
     private lateinit var inputMorph: InputMorphController
@@ -73,6 +77,11 @@ class MainActivity : AppCompatActivity() {
     private var spotlightRequest = 0
     private var spotlightJob: Job? = null
     private var spotlightPackage: String? = null
+    // Reuse decoded artwork across hovers without retaining an unbounded bitmap history.
+    private val artworkCache = object : android.util.LruCache<String, android.graphics.Bitmap>(8 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: android.graphics.Bitmap) = value.allocationByteCount
+    }
+
     private var focusedDockApp: AppInfo? = null
     private var idleClockJob: Job? = null
     private var idleClockShowing = false
@@ -96,6 +105,7 @@ class MainActivity : AppCompatActivity() {
         idleClockJob = lifecycleScope.launch {
             delay(20_000L)
             if (!launcherActive) return@launch
+            if (::musicPlayer.isInitialized && musicPlayer.isActive) { restartIdleClockTimer(); return@launch }
             // Let a held tile or an open dialog finish without stealing its focus.
             if (heldTileId != null || !hasWindowFocus()) {
                 restartIdleClockTimer()
@@ -190,10 +200,35 @@ class MainActivity : AppCompatActivity() {
         setupNav()
         setupDock()
         setupBackButton()
+        musicObserver = MusicPlaybackObserver(this)
+        musicIsland = MusicIslandController(binding.root, binding.nav, binding.musicDot,
+            binding.musicDroplet, glassRenderer, binding.glGlass) { _ ->
+            if (::musicPlayer.isInitialized) musicPlayer.open()
+        }
+        musicPlayer = MusicPlayerController(binding.root, binding.nav, binding.clockCard, binding.musicDot,
+            glassRenderer, binding.glGlass, musicObserver,
+            prepareClock = {
+                spotlightRequest++; spotlightJob?.cancel(); inputHoverJob?.cancel()
+                inputMorph.close(restoreNavFocus = false)
+                spotlightController.show(null)
+            },
+            clockReady = { cardMorphProgress <= .001f && inputMorphProgress <= .001f },
+            onActiveChanged = musicIsland::setPlayerActive,
+            focusDock = { binding.dockRow.requestFocus() })
+        binding.nav.onMusicDown = { binding.dockRow.requestFocus() }
     }
 
     override fun onResume() {
         super.onResume()
+        if (BuildConfig.DEBUG && intent.getBooleanExtra("export_glass_assets", false)) {
+            intent.removeExtra("export_glass_assets")
+            glassRenderer.exportPanelDirectory = java.io.File(filesDir, "glass-assets")
+        }
+        // Private experiment entry; account history is not used by the dock until verified.
+        if (BuildConfig.DEBUG && intent.getBooleanExtra("connect_hulu", false)) {
+            intent.removeExtra("connect_hulu")
+            startActivity(Intent(this, HuluAccountActivity::class.java))
+        }
         binding.glGlass.onResume()
         scheduleClockMaskRefresh()
         AccessibilityHealer.ensureEnabled(this)
@@ -205,10 +240,19 @@ class MainActivity : AppCompatActivity() {
         launcherActive = true
         idleClockShowing = false
         restartIdleClockTimer()
+        musicObserver.start { state -> musicPlayer.bind(state); musicIsland.onMusicChanged(state) }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
     }
 
     override fun onPause() {
         super.onPause()
+        musicObserver.stop()
+        musicPlayer.stop()
+        musicIsland.stop()
         launcherActive = false
         idleClockJob?.cancel()
         inputHoverJob?.cancel()
@@ -233,12 +277,14 @@ class MainActivity : AppCompatActivity() {
     private fun setupBackButton() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
+                if (::musicPlayer.isInitialized && musicPlayer.close()) return
                 if (inputWidgetHandoff) {
                     spotlightRequest++
                     spotlightJob?.cancel()
                     spotlightController.show(null)
                     binding.nav.focusSegment(NAV_HOME)
                 } else if (inputMorph.isOpen) inputMorph.close()
+                else if (::musicIsland.isInitialized) musicIsland.closeNavigation()
             }
         })
     }
@@ -264,7 +310,7 @@ class MainActivity : AppCompatActivity() {
                 if (index != NAV_INPUTS) inputMorph.close(restoreNavFocus = false)
             }
             if (index == NAV_INPUTS) inputHoverJob = lifecycleScope.launch {
-                delay(180)
+                delay(90)
                 while (inputWidgetHandoff) delay(16)
                 if (hasWindowFocus() && binding.nav.focusedSegment() == NAV_INPUTS) inputMorph.open()
             }
@@ -304,6 +350,7 @@ class MainActivity : AppCompatActivity() {
             onMenu = { app -> showTileContextMenu(app) },
             onFocused = { app ->
                 focusedDockApp = app
+                if (app != null && ::musicIsland.isInitialized) musicIsland.onDockFocus()
                 if (!idleClockShowing || app == null) showSpotlightFor(app)
             }
         )
@@ -335,7 +382,15 @@ class MainActivity : AppCompatActivity() {
                     )
                 }.getOrNull()
             } ?: return@launch
-            glassRenderer.setWallpaper(bitmap, blurred)
+            val canyonGlass = wallpaper.usesCanyonGlass
+            if (canyonGlass) {
+                val panels = withContext(Dispatchers.IO) {
+                    assets.open("glass/canyon-glass-nav.png").use { android.graphics.BitmapFactory.decodeStream(it) } to
+                        assets.open("glass/canyon-glass-dock.png").use { android.graphics.BitmapFactory.decodeStream(it) }
+                }
+                if (panels.first != null && panels.second != null) glassRenderer.setPanelAssets(panels.first!!, panels.second!!)
+            }
+            glassRenderer.setWallpaper(bitmap, blurred, canyonGlass)
             binding.glGlass.requestRender()
             // The GL layer owns the wallpaper now; the ImageViews would only overdraw it.
             binding.wallpaperA.visibility = View.GONE
@@ -351,6 +406,7 @@ class MainActivity : AppCompatActivity() {
      * in Netflix, not whatever happened to be watched most recently anywhere.
      */
     private fun showSpotlightFor(app: AppInfo?) {
+        if (::musicPlayer.isInitialized && musicPlayer.isActive) return
         val requestId = ++spotlightRequest
         spotlightJob?.cancel()
         val packageName = app?.packageName
@@ -366,28 +422,38 @@ class MainActivity : AppCompatActivity() {
         }
         if (hasInputGlass && !inputWidgetHandoff) inputMorph.holdForSpotlight()
         spotlightJob = lifecycleScope.launch {
-            delay(180)
-            val spotlight = runCatching { resolveSpotlightFor(app!!.packageName) }.getOrNull()
+            delay(90)
+            // Show local playback history first. Artwork/title enrichment must never
+            // make a remote press wait for the network before the card can respond.
+            val local = runCatching { resolveSpotlightFor(app!!.packageName, enrich = false) }.getOrNull()
             if (requestId != spotlightRequest) return@launch
-            if (spotlight != null && inputMorphProgress > 0f && !inputWidgetHandoff) {
-                inputMorph.beginWidgetHandoff()
-                inputWidgetHandoff = true
-                spotlightController.showFromInputs(spotlight)
-            } else {
-                if (spotlight == null && inputMorph.isOpen) inputMorph.close(restoreNavFocus = false)
-                spotlightController.show(spotlight)
-            }
+            if (local != null) applyResolvedSpotlight(local)
+            val enriched = runCatching { resolveSpotlightFor(app!!.packageName) }.getOrNull()
+            if (requestId != spotlightRequest) return@launch
+            applyResolvedSpotlight(enriched ?: local)
         }
     }
 
-    private suspend fun resolveSpotlightFor(packageName: String): Spotlight? {
+    private fun applyResolvedSpotlight(spotlight: Spotlight?) {
+        if (spotlight != null && inputMorphProgress > 0f && !inputWidgetHandoff) {
+            inputMorph.beginWidgetHandoff()
+            inputWidgetHandoff = true
+            spotlightController.showFromInputs(spotlight)
+        } else {
+            if (spotlight == null && inputMorph.isOpen) inputMorph.close(restoreNavFocus = false)
+            spotlightController.show(spotlight)
+        }
+    }
+
+    private suspend fun resolveSpotlightFor(packageName: String, enrich: Boolean = true): Spotlight? {
         val entry = runCatching { watchHistory.latestFor(packageName) }.getOrNull() ?: return null
 
         if (entry.title.isBlank()) return null
         val candidates = ShowCandidate(entry.title, entry.subtitle).names()
-        val resolved = runCatching { episodeArt.resolve(candidates) }.getOrNull()
-        val show = resolved?.name ?: candidates.firstOrNull() ?: entry.title
-        val artwork = decodeArtwork(resolved?.artwork ?: episodeArt.backdropFor(show))
+        val resolved = if (enrich) runCatching { episodeArt.resolve(candidates) }.getOrNull() else null
+        val show = resolved?.name ?: candidates.lastOrNull() ?: entry.title
+        val artwork = decodeArtwork(resolved?.artwork ?: episodeArt.cachedBackdrop(show)
+            ?: if (enrich) episodeArt.backdropFor(show) else entry.artworkPath?.let { java.io.File(it) })
         val numbering = seasonEpisodeIn(entry.title) ?: seasonEpisodeIn(entry.subtitle)
 
         val partWatched = entry.durationMs > 0 &&
@@ -407,7 +473,8 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        // Finished or barely started: fall back to whether a new episode has landed.
+        // Finished or barely started: the local pass has no episode-news lookup.
+        if (!enrich) return null
         val news = runCatching {
             episodeNews.latest(listOf(ShowCandidate(entry.title, entry.subtitle, packageName)))
         }.getOrNull() ?: return null
@@ -432,6 +499,8 @@ class MainActivity : AppCompatActivity() {
         if (file == null) return null
         val targetWidth = resources.getDimensionPixelSize(R.dimen.spotlight_art_width)
         return withContext(Dispatchers.Default) {
+            val key = "${file.absolutePath}:${file.lastModified()}:${file.length()}:$targetWidth"
+            artworkCache.get(key)?.let { return@withContext it }
             runCatching {
                 val bounds = android.graphics.BitmapFactory.Options().apply {
                     inJustDecodeBounds = true
@@ -442,7 +511,7 @@ class MainActivity : AppCompatActivity() {
                 android.graphics.BitmapFactory.decodeFile(
                     file.absolutePath,
                     android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
-                )
+                )?.also { artworkCache.put(key, it) }
             }.getOrNull()
         }
     }
@@ -633,7 +702,7 @@ class MainActivity : AppCompatActivity() {
                 kotlin.math.abs(card.right - card.trailRight) +
                 kotlin.math.abs(card.bottom - card.trailBottom)
             val previousFlow = card.flow
-            card.flow = if (lag > LAG_EPSILON) FLOW_PX else 0f
+            card.flow = if (!inputWidgetHandoff && !spotlightController.isClockLiquid && lag > LAG_EPSILON) FLOW_PX else 0f
             if (card.flow != previousFlow) changed = true
             if (card.flow > 0f) {
                 changed = true
@@ -643,7 +712,7 @@ class MainActivity : AppCompatActivity() {
             }
             glassRenderer.windowWidth = binding.root.width
             glassRenderer.windowHeight = binding.root.height
-            glassRenderer.panelCount = panels.size
+            glassRenderer.panelCount = panels.size + 1 // live music bead; zero bounds while inactive
             if (changed) binding.glGlass.requestRender()
             true
         }
@@ -740,17 +809,21 @@ class MainActivity : AppCompatActivity() {
 
     private fun showTileContextMenu(app: AppInfo) {
         if (app.id == AppInfo.ID_FIRE_TV_HOME) return
-        // Moving is done by holding OK on the tile itself; the menu is just hide/unhide.
-        val options = arrayOf(
+        // Moving is done by holding OK on the tile itself.
+        val options = mutableListOf(
             getString(R.string.context_hide),
             getString(R.string.context_unhide)
         )
+        if (BuildConfig.DEBUG && app.packageName == "com.hulu.plus") {
+            options += "Test Hulu watch history"
+        }
         AlertDialog.Builder(this)
             .setTitle(app.label)
-            .setItems(options) { _, which ->
+            .setItems(options.toTypedArray()) { _, which ->
                 when (which) {
                     0 -> hideTile(app)
                     1 -> unhideTiles()
+                    2 -> startActivity(Intent(this, HuluAccountActivity::class.java))
                 }
             }
             .show()
@@ -784,7 +857,7 @@ class MainActivity : AppCompatActivity() {
         private const val TAG = "MainActivity"
         private const val DOCK_CORNER_DP = 30f
         private const val CLOCK_CORNER_DP = 30f
-        private const val NAV_CORNER_DP = 22f
+        private const val NAV_CORNER_DP = 17.6f
 
         /** Index of the centre card within the panel list handed to the renderer. */
         private const val CARD_PANEL = 1

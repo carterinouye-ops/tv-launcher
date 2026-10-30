@@ -66,7 +66,7 @@
         <!-- ============ TOP BAR ============ -->
         <RelativeLayout
             android:layout_width="match_parent"
-            android:layout_height="40dp"
+            android:layout_height="32dp"
             android:clipChildren="false"
             android:clipToPadding="false">
 
@@ -77,6 +77,13 @@
                 android:layout_height="match_parent"
                 android:layout_centerHorizontal="true"
                 android:clipChildren="false" />
+
+            <com.carter.glasslauncher.ui.view.MusicDotView
+                android:id="@+id/music_dot"
+                android:layout_width="32dp"
+                android:layout_height="32dp"
+                android:layout_alignParentEnd="true"
+                android:visibility="gone" />
 
         </RelativeLayout>
 
@@ -272,11 +279,19 @@
                 android:clipChildren="false"
                 android:paddingStart="@dimen/dock_padding"
                 android:paddingEnd="@dimen/dock_padding"
-                android:clipToPadding="true" />
+                android:clipToPadding="false" />
             <!--
-              clipToPadding is on so the first tile of the *next* page, which begins exactly
-              at the content edge, is not drawn as a sliver inside the dock's padding.
+              PagedDockView clips ordinary tiles to the content edge, while allowing a
+              focused/enlarged tile into the padding so its artwork is never cut off.
             -->
         </FrameLayout>
     </LinearLayout>
+
+    <com.carter.glasslauncher.ui.view.MusicDropletOverlay
+        android:id="@+id/music_droplet"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:importantForAccessibility="no"
+        android:focusable="false"
+        android:clickable="false" />
 </FrameLayout>
