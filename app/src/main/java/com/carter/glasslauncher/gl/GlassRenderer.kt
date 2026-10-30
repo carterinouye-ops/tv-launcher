@@ -909,6 +909,9 @@ vec2 texUv(vec2 p) { return (p - uCrop.xy) / uCrop.zw; }
 // Spindle-light profile adapted from Neel Dedkawala's MIT-licensed independent
 // Siri recreation. See assets/licenses/siri-wave-reference.txt. The source stays
 // behind the existing glass; artwork colors and live vocal/bass bands are ours.
+// Spindle-light profile adapted from Neel Dedkawala's MIT-licensed independent
+// Siri recreation. See assets/licenses/siri-wave-reference.txt. The source stays
+// behind the existing glass; artwork colors and live vocal/bass bands are ours.
 vec4 siriWaveAt(vec2 scene) {
     vec2 size = max(uRect.zw - uRect.xy, vec2(1.0));
     vec2 centre = (uRect.xy + uRect.zw) * 0.5;
@@ -964,6 +967,71 @@ vec4 siriWaveAt(vec2 scene) {
     light = mix(light, vec3(2.4), fusion * 0.45);
     // Emit light through the lens; do not average the colors into a grey ribbon.
     return vec4(light * 0.48 * uWave.z, min(density * 0.08, 0.24) * uWave.z);
+}
+// Tiny player only. Four staggered strands, additive light and per-strand edge dispersion follow
+// the reference; edgeShift is the bevel's outward bend, so each strand refracts a
+// little differently there and fringes into separate colors against the glass.
+vec4 tinyWaveAt(vec2 scene, vec2 edgeShift) {
+    vec2 size = max(uRect.zw - uRect.xy, vec2(1.0));
+    vec2 centre = (uRect.xy + uRect.zw) * 0.5;
+    // The tiny pill (uPlayerMaterial 0) is long and short: a broader envelope and
+    // a full cycle give two travelling bumps instead of one central swell.
+    float compact = 1.0 - uPlayerMaterial;
+    vec3 primary = max(uWaveColor, vec3(0.02));
+    vec3 secondary = max(uWaveSecondary, vec3(0.02));
+    primary *= max(1.0, 0.85 / max(max(primary.r, primary.g), primary.b));
+    secondary *= max(1.0, 0.85 / max(max(secondary.r, secondary.g), secondary.b));
+    vec3 light = vec3(0.0);
+    float density = 0.0;
+    float intersections = 0.0;
+    for (int layer = 0; layer < 4; ++layer) {
+        float i = float(layer);
+        vec2 point = scene - edgeShift * (i - 1.5);
+        float nx = (point.x - uRect.x) / size.x;
+        float x = clamp(nx, 0.0, 1.0);
+        float envelope = pow(max(sin(x * 3.14159265), 0.0), mix(2.8, 1.3, compact));
+        float fade = smoothstep(0.0, 0.08, nx) * (1.0 - smoothstep(0.92, 1.0, nx));
+        float y = (point.y - centre.y) / size.y;
+        // Outer strands lead vocals, inner strands follow bass; strong/weak pairs
+        // alternate so the bundle braids instead of moving as one line.
+        float band = mix(uWave.x, uWave.w, i / 3.0);
+        float hit = smoothstep(0.15, 0.85, band);
+        float ampWeight = layer == 0 ? 1.30 : (layer == 1 ? 0.70 : (layer == 2 ? 1.22 : 0.72));
+        float thickWeight = layer == 0 ? 1.35 : (layer == 1 ? 0.72 : (layer == 2 ? 1.30 : 0.75));
+        float stagger = layer == 0 ? 0.0 : (layer == 1 ? 1.56 : (layer == 2 ? 3.08 : 4.72));
+        float harmonic = 1.0 + 0.12 * sin(uWave.y * 1.5 + i * 1.3);
+        float amplitude = (0.018 + hit * 0.145) * envelope * ampWeight * harmonic * mix(1.0, 2.6, compact);
+        float phase = (x - 0.5) * mix(3.2, 6.6, compact) - uWave.y * 2.7 - stagger;
+        float crest = sin(phase);
+        float waveY = crest * amplitude;
+        float distance = abs(y + waveY);
+        float thickness = max(0.7 / size.y, (0.010 + hit * 0.019) * envelope * thickWeight * 1.30 * mix(1.0, 1.45, compact));
+        // A filled luminous body with a power-law falloff, rather than a line
+        // outline or Gaussian thread. Layer intersections naturally fuse in light.
+        float field = pow(clamp(thickness / (distance + thickness * 0.32), 0.0, 1.0), 1.5) * fade;
+        // On a rising audio swell the light forks through the middle: the original
+        // crest climbs while a slightly divergent branch holds the flowing course.
+        // Both paths share the spindle envelope, so their tips always rejoin.
+        float courseY = crest * (0.008 + hit * 0.018) * envelope * ampWeight
+            + sin((x - 0.5) * 2.0 + uWave.y * 0.8 + i * 0.4) * envelope * 0.008;
+        float courseDistance = abs(y + courseY);
+        float courseThickness = thickness * 0.85;
+        float courseField = pow(clamp(courseThickness / (courseDistance + courseThickness * 0.32), 0.0, 1.0), 1.5) * fade;
+        float fork = smoothstep(0.12, 0.55, hit) * smoothstep(0.15, 0.65, crest);
+        // Max keeps a joining branch from doubling the brightness into white fog.
+        field = max(field, courseField * fork * 0.85);
+        vec3 tint = mix(primary, secondary, i / 3.0);
+        float luminance = dot(tint, vec3(0.2126, 0.7152, 0.0722));
+        tint = clamp(tint + (tint - vec3(luminance)) * 0.28, 0.0, 1.0);
+        light += field * tint;
+        density += field;
+        intersections += 1.0 - smoothstep(thickness, thickness * 2.2, distance);
+    }
+    // Only where three or more strands cross does the light burn to a white core.
+    float fusion = smoothstep(2.6, 3.6, density) * smoothstep(2.6, 3.4, intersections);
+    light = mix(light, vec3(2.4), fusion * 0.45);
+    // Mostly additive: the strands glow on top of the glass instead of tinting it.
+    return vec4(light * 0.70 * uWave.z, min(density * 0.05, 0.18) * uWave.z);
 }
 // Distance and analytic derivative travel together. One evaluation replaces the
 // five full shape evaluations previously needed for finite-difference normals.
@@ -1208,7 +1276,13 @@ void main() {
         // The tiny and large players share this one wave. The thin pill keeps its
         // plain refraction; the inward bend is too strong for its short bevel.
         vec2 wavePoint = mix(refracted, centre + local * warp - normal * lensPower * roundedBend, uPlayerMaterial);
-        vec4 wave = siriWaveAt(wavePoint);
+        // The large player keeps its own wave; the tiny pill has its own tuning.
+        vec4 wave;
+        if (uPlayerMaterial >= 0.999) wave = siriWaveAt(wavePoint);
+        else {
+            wave = tinyWaveAt(wavePoint, normal * roundedBend * 5.0 * uDriftScale);
+            if (uPlayerMaterial > 0.001) wave = mix(wave, siriWaveAt(wavePoint), uPlayerMaterial);
+        }
         // Luminous artwork color retains its hue under the top wallpaper scrim.
         float exposure = max(screenShade(centre.y / uScreen.y), 0.2);
         clearGlass = clearGlass * (1.0 - wave.a) + wave.rgb / exposure;
