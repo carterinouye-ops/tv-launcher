@@ -95,6 +95,8 @@ class SegmentedNav @JvmOverloads constructor(
             it.setSingleLine(true)
             it.ellipsize = TextUtils.TruncateAt.END
             it.setTextColor(ContextCompat.getColor(context, R.color.text_primary))
+            // A soft dark halo keeps the title legible over the bright wave behind it.
+            it.setShadowLayer(dp(4f), 0f, 0f, 0xCC000000.toInt())
             text.addView(it, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         }
         musicTitle.textSize = 10.5f
