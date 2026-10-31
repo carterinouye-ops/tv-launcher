@@ -1547,17 +1547,16 @@ void main() {
         vec2 stripCentre = (uWaveRect.xy + uWaveRect.zw) * 0.5;
         vec2 stripHalf = max((uWaveRect.zw - uWaveRect.xy) * 0.5, vec2(1.0));
         vec2 stripLocal = px - stripCentre;
-        float stripCorner = min(uShape.x, min(stripHalf.x, stripHalf.y));
-        vec2 q = abs(stripLocal) - stripHalf + stripCorner;
-        float stripDist = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - stripCorner;
-        float waveDepth = clamp(-stripDist / max(min(stripHalf.x, stripHalf.y) * 0.58, 1.0), 0.0, 1.0);
+        // Bend only vertically, toward the strip's top and bottom: sideways bending at
+        // the left and right edges curled and squeezed the ends of the strands.
+        float waveDepth = clamp((stripHalf.y - abs(stripLocal.y)) / max(stripHalf.y * 0.58, 1.0), 0.0, 1.0);
         float rimBend = 1.0 - smoothstep(0.4, 1.0, waveDepth);
-        // A smooth elliptical field: a corner's distance-field normal flips along its
-        // diagonal, which drew seams through the light.
-        vec2 waveNormal = normalize(stripLocal / (stripHalf * stripHalf) + vec2(0.0, 1e-6));
-        vec2 sd = stripLocal / stripHalf;
-        float stripWarp = (1.0 + 0.12 * min(dot(sd, sd) * 0.5, 1.0)) / 1.06;
-        vec2 wavePoint = mix(refracted, stripCentre + stripLocal * stripWarp - waveNormal * lensPower * mix(1.0, 1.55, uPlayerMaterial) * rimBend, uPlayerMaterial);
+        // Linear through the middle, so the direction never flips (no seam).
+        float waveNormalY = clamp(stripLocal.y / stripHalf.y, -1.0, 1.0);
+        float sy = stripLocal.y / stripHalf.y;
+        float stripWarp = (1.0 + 0.12 * min(sy * sy * 0.5, 1.0)) / 1.06;
+        vec2 wavePoint = mix(refracted, vec2(px.x, stripCentre.y + stripLocal.y * stripWarp
+            - waveNormalY * lensPower * mix(1.0, 1.55, uPlayerMaterial) * rimBend), uPlayerMaterial);
         // The large player keeps its own wave; the tiny pill has its own tuning.
         vec4 wave;
         // Only one wave is evaluated outside a short crossfade; both together were
