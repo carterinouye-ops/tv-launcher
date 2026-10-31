@@ -84,8 +84,10 @@ class MusicPlaybackObserver(context: Context) {
             // The cached metadata hands back the same Bitmap on play/pause, so artwork only
             // changes when the app sends new metadata. Apps often send a new track's title
             // first and its artwork in a later update, so never pin artwork to the title.
+            // Spotify also sends updates with no artwork mid-song; keep the cover through those.
             val artwork = metadata?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
                 ?: metadata?.getBitmap(MediaMetadata.METADATA_KEY_ART)
+                ?: current?.takeIf { it.packageName == controller.packageName && it.title == title }?.artwork
             if (artwork !== current?.artwork) android.util.Log.i("MusicPlayer",
                 "Artwork for \"$title\": ${artwork?.let { "${it.width}x${it.height}@${System.identityHashCode(it)}" }}")
             val next = Playing(controller.packageName, title, artist, artwork,

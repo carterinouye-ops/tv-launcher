@@ -176,12 +176,15 @@ class MusicWaveView(context: Context) : View(context) {
         envelope += (desired - envelope) * if (desired > envelope) k(.80f) else k(.32f)
         val bassDesired = if (live) bassEnergy else (.23 + .09 * sin(time * 1.2 + 1.3)).toFloat()
         bassEnvelope += (bassDesired - bassEnvelope) * if (bassDesired > bassEnvelope) k(.85f) else k(.28f)
-        slowVocal += (desired - slowVocal) * k(.035f)
-        slowBass += (bassDesired - slowBass) * k(.035f)
-        val vocalLift = ((desired - slowVocal) * 5.2f).coerceIn(0f, 1f)
-        val bassLift = ((bassDesired - slowBass) * 5.2f).coerceIn(0f, 1f)
-        vocalPulse += (vocalLift - vocalPulse) * if (vocalLift > vocalPulse) k(.80f) else k(.18f)
-        bassPulse += (bassLift - bassPulse) * if (bassLift > bassPulse) k(.84f) else k(.16f)
+        // Tuned on live Spotify capture: a ~1/4 s baseline and a quick release let each
+        // beat drop back before the next one, so the wave catches ~40 hits per 20 s
+        // instead of ~23 held ones.
+        slowVocal += (desired - slowVocal) * k(.12f)
+        slowBass += (bassDesired - slowBass) * k(.12f)
+        val vocalLift = ((desired - slowVocal) * 6.5f).coerceIn(0f, 1f)
+        val bassLift = ((bassDesired - slowBass) * 6.5f).coerceIn(0f, 1f)
+        vocalPulse += (vocalLift - vocalPulse) * if (vocalLift > vocalPulse) k(.90f) else k(.32f)
+        bassPulse += (bassLift - bassPulse) * if (bassLift > bassPulse) k(.90f) else k(.32f)
         accent = Color.rgb(
             (Color.red(accent) + (Color.red(targetAccent) - Color.red(accent)) * k(.09f)).roundToInt(),
             (Color.green(accent) + (Color.green(targetAccent) - Color.green(accent)) * k(.09f)).roundToInt(),
