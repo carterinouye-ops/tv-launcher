@@ -79,7 +79,9 @@ data class MusicWaveFrame(val energy: Float = 0f, val time: Float = 0f,
 data class MusicPlayerFrame(val progress: Float = 0f,
     val left: Float = 0f, val top: Float = 0f, val right: Float = 0f, val bottom: Float = 0f,
     val expandedLeft: Float = 0f, val expandedTop: Float = 0f,
-    val expandedRight: Float = 0f, val expandedBottom: Float = 0f, val seed: Float = 0f)
+    val expandedRight: Float = 0f, val expandedBottom: Float = 0f, val seed: Float = 0f,
+    /** Bottom of the expanded card's control section, where the wave lives; 0 = whole card. */
+    val waveBottom: Float = 0f)
 
 /** Full-resolution glass with cached gradients and bounded draw regions. */
 class GlassRenderer : GLSurfaceView.Renderer {
@@ -574,8 +576,12 @@ class GlassRenderer : GLSurfaceView.Renderer {
             val zoom = LiquidMotion.smooth(0f, .92f, p.progress)
             val magnify = 1f + .14f * kotlin.math.sin(zoom * Math.PI).toFloat()
             val halfW = ((p.right - p.left) + ((p.expandedRight - p.expandedLeft) - (p.right - p.left)) * zoom) * .5f * sx * magnify
-            val halfH = ((p.bottom - p.top) + ((p.expandedBottom - p.expandedTop) - (p.bottom - p.top)) * zoom) * .5f * sy * magnify
-            val cx = (left + right) * .5f; val cy = (top + bottom) * .5f
+            // The vertical card keeps the wave in its top (controls) section, above the art.
+            val waveBottom = if (p.waveBottom > 0f) p.waveBottom else p.expandedBottom
+            val halfH = ((p.bottom - p.top) + ((waveBottom - p.expandedTop) - (p.bottom - p.top)) * zoom) * .5f * sy * magnify
+            val cx = (left + right) * .5f
+            val glassCy = (top + bottom) * .5f
+            val cy = glassCy + ((p.expandedTop + waveBottom) * .5f * sy - glassCy) * zoom
             waveRectScratch[0] = cx - halfW; waveRectScratch[1] = cy - halfH
             waveRectScratch[2] = cx + halfW; waveRectScratch[3] = cy + halfH
         } else {

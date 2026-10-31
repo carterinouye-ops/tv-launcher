@@ -27,6 +27,7 @@ class MusicPlayerController(
     private val nav: SegmentedNav,
     private val clock: View,
     private val dot: View,
+    private val dock: View,
     private val renderer: GlassRenderer,
     private val surface: GLSurfaceView,
     private val observer: MusicPlaybackObserver,
@@ -45,12 +46,12 @@ class MusicPlayerController(
     }
     private val art = ImageView(context).apply {
         scaleType = ImageView.ScaleType.CENTER_CROP
-        background = GradientDrawable().apply { setColor(0x332E3D59); cornerRadius = dp(14f).toFloat() }
+        background = GradientDrawable().apply { setColor(0x332E3D59); cornerRadius = dp(20f).toFloat() }
         clipToOutline = true
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     }
-    private val title = label(16f, Color.WHITE)
-    private val artist = label(12f, 0xDDE6EAF0.toInt())
+    private val title = label(19f, Color.WHITE).apply { gravity = Gravity.CENTER }
+    private val artist = label(14f, 0xDDE6EAF0.toInt()).apply { gravity = Gravity.CENTER }
     private val previous = PlayerButton(context, "previous")
     private val toggle = PlayerButton(context, "toggle")
     private val next = PlayerButton(context, "next")
@@ -68,14 +69,15 @@ class MusicPlayerController(
     private var shownArtwork: android.graphics.Bitmap? = null
 
     init {
-        root.addView(panel, FrameLayout.LayoutParams(dp(420f), dp(140f)))
-        panel.addView(art, params(96f, 96f, 22f, 22f))
-        panel.addView(title, params(236f, 28f, 136f, 19f))
-        panel.addView(artist, params(236f, 23f, 136f, 49f))
-        panel.addView(previous, params(48f, 46f, 143f, 80f))
-        panel.addView(toggle, params(52f, 46f, 205f, 80f))
-        panel.addView(next, params(48f, 46f, 271f, 80f))
-        panel.addView(close, params(30f, 30f, 379f, 10f))
+        // Vertical card: title, artist and controls over the wave on top, album art below.
+        root.addView(panel, FrameLayout.LayoutParams(dp(PLAYER_WIDTH), dp(PLAYER_HEIGHT)))
+        panel.addView(title, params(PLAYER_WIDTH - 96f, 30f, 48f, 26f))
+        panel.addView(artist, params(PLAYER_WIDTH - 96f, 22f, 48f, 58f))
+        panel.addView(previous, params(56f, 56f, PLAYER_WIDTH / 2f - 102f, 96f))
+        panel.addView(toggle, params(64f, 64f, PLAYER_WIDTH / 2f - 32f, 92f))
+        panel.addView(next, params(56f, 56f, PLAYER_WIDTH / 2f + 46f, 96f))
+        panel.addView(close, params(30f, 30f, PLAYER_WIDTH - 46f, 16f))
+        panel.addView(art, params(ART_SIZE, ART_SIZE, ART_INSET, CONTROLS_HEIGHT))
         previous.setOnClickListener { observer.transport("previous") }
         toggle.setOnClickListener { observer.transport("toggle") }
         next.setOnClickListener { observer.transport("next") }
@@ -159,13 +161,20 @@ class MusicPlayerController(
         val rootPos = IntArray(2); val pos = IntArray(2)
         root.getLocationInWindow(rootPos); nav.getLocationInWindow(pos)
         val l = (pos[0] - rootPos[0]).toFloat(); val t = (pos[1] - rootPos[1]).toFloat()
-        val width = minOf(dp(420f), root.width - dp(48f))
+        val width = dp(PLAYER_WIDTH)
+        val height = minOf(dp(PLAYER_HEIGHT), root.height - t.toInt() - dp(16f))
         val x = (root.width - width) / 2f
         val playerTop = t
         // A fresh seed per opening so the liquid never moves exactly the same way twice.
         geometry = MusicPlayerFrame(0f, l, t, l + nav.width, t + nav.height,
-            x, playerTop, x + width, playerTop + dp(140f), kotlin.random.Random.nextFloat())
-        panel.layoutParams = FrameLayout.LayoutParams(width, dp(140f)).apply { leftMargin = x.toInt(); topMargin = playerTop.toInt() }
+            x, playerTop, x + width, playerTop + height, kotlin.random.Random.nextFloat(),
+            waveBottom = playerTop + dp(CONTROLS_HEIGHT))
+        panel.layoutParams = FrameLayout.LayoutParams(width, height).apply { leftMargin = x.toInt(); topMargin = playerTop.toInt() }
+        // A short screen shrinks the art rather than letting it spill past the glass.
+        val artSize = minOf(dp(ART_SIZE), height - dp(CONTROLS_HEIGHT + ART_INSET))
+        art.layoutParams = FrameLayout.LayoutParams(artSize, artSize).apply {
+            leftMargin = (width - artSize) / 2; topMargin = dp(CONTROLS_HEIGHT)
+        }
     }
 
     fun close(): Boolean {
@@ -211,6 +220,10 @@ class MusicPlayerController(
         dot.isFocusable = t <= 0f
         dot.isClickable = t <= 0f
         clock.alpha = 1f - smooth(0f, .12f, t)
+        // The dock steps back under the tall card so the album art reads on its own.
+        val recede = smooth(.30f, .85f, t)
+        dock.alpha = 1f - .72f * recede
+        dock.translationY = dp(26f) * recede
         surface.requestRender()
     }
 
@@ -227,6 +240,7 @@ class MusicPlayerController(
     private fun finishClose() {
         panel.visibility = View.GONE
         nav.alpha = 1f; dot.alpha = 1f; dot.isClickable = true; clock.alpha = 1f
+        dock.alpha = 1f; dock.translationY = 0f
         progress = 0f; isActive = false
         renderer.musicPlayer = geometry.copy(progress = 0f)
         onActiveChanged(false)
@@ -238,10 +252,19 @@ class MusicPlayerController(
         val wasActive = isActive
         progress = 0f; isActive = false; opening = false
         panel.visibility = View.GONE; nav.alpha = 1f; dot.alpha = 1f; dot.isClickable = true; clock.alpha = 1f
+        dock.alpha = 1f; dock.translationY = 0f
         renderer.musicPlayer = MusicPlayerFrame()
         if (wasActive) onActiveChanged(false)
         surface.requestRender()
     }
+    private companion object {
+        const val PLAYER_WIDTH = 340f
+        const val CONTROLS_HEIGHT = 172f
+        const val ART_INSET = 20f
+        const val ART_SIZE = PLAYER_WIDTH - 2 * ART_INSET
+        const val PLAYER_HEIGHT = CONTROLS_HEIGHT + ART_SIZE + ART_INSET
+    }
+
     private fun smooth(a: Float, b: Float, value: Float): Float {
         val t = ((value - a) / (b - a)).coerceIn(0f, 1f)
         return t * t * (3f - 2f * t)

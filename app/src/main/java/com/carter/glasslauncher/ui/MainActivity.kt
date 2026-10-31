@@ -205,7 +205,7 @@ class MainActivity : AppCompatActivity() {
             binding.musicDroplet, glassRenderer, binding.glGlass) { _ ->
             if (::musicPlayer.isInitialized) musicPlayer.open()
         }
-        musicPlayer = MusicPlayerController(binding.root, binding.nav, binding.clockCard, binding.musicDot,
+        musicPlayer = MusicPlayerController(binding.root, binding.nav, binding.clockCard, binding.musicDot, binding.dock,
             glassRenderer, binding.glGlass, musicObserver,
             prepareClock = {
                 spotlightRequest++; spotlightJob?.cancel(); inputHoverJob?.cancel()
