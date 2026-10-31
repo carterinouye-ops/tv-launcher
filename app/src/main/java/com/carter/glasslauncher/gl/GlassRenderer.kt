@@ -83,10 +83,20 @@ data class MusicPlayerFrame(val progress: Float = 0f,
     /** Bottom of the expanded card's control section, where the wave lives; 0 = whole card. */
     val waveBottom: Float = 0f)
 
+/**
+ * The player's open/close timing, read on the GL thread so the glass advances on every
+ * vsync even when the UI thread (which runs the matching view fades) is late.
+ */
+class PlayerTween(val from: Float, val to: Float, val started: Long, val duration: Long) {
+    fun progressAt(now: Long): Float = from + (to - from) *
+        ((now - started).toDouble() / duration.coerceAtLeast(1L)).toFloat().coerceIn(0f, 1f)
+}
+
 /** Full-resolution glass with cached gradients and bounded draw regions. */
 class GlassRenderer : GLSurfaceView.Renderer {
     val panels = Array(MAX_PANELS) { GlassPanel() }
     @Volatile var musicPlayer = MusicPlayerFrame()
+    @Volatile var playerTween: PlayerTween? = null
     private val extraScratch = FloatArray(8)
     private var drawingPlayer = MusicPlayerFrame()
     @Volatile var musicWave = MusicWaveFrame()
@@ -229,6 +239,7 @@ class GlassRenderer : GLSurfaceView.Renderer {
 
     override fun onDrawFrame(gl: GL10?) {
         drawingPlayer = musicPlayer
+        playerTween?.let { drawingPlayer = drawingPlayer.copy(progress = it.progressAt(System.nanoTime())) }
         drawingWave = musicWave
         uploadPendingTextures()
         val flight = musicFlight
@@ -1482,14 +1493,17 @@ void main() {
     // the full thickness inward (0.4 of its half-width), then fades before the
     // centre ridge where opposing normals used to produce a pointed seam.
     float opticalRadius = mix(min(halfSize.x, halfSize.y), max(uClockStrokeRadius, 1.0), clock);
-    opticalRadius = mix(opticalRadius, min(halfSize.x, halfSize.y) * 0.58, uPlayerMaterial);
+    // The large player's glass matches the dock: a bevel no deeper than the dock's own
+    // (108 px half-height), so the card stays calm inside and bends at its edges.
+    float waveRadius = mix(opticalRadius, min(halfSize.x, halfSize.y) * 0.58, uPlayerMaterial);
+    opticalRadius = mix(opticalRadius, min(min(halfSize.x, halfSize.y), 108.0 * uDriftScale), uPlayerMaterial);
     float edgeDepth = clamp(-dist / max(opticalRadius, 1.0), 0.0, 1.0);
     float rim = 1.0 - edgeDepth;
     float roundedBend = smoothstep(0.0, 0.4, edgeDepth) * (1.0 - smoothstep(0.4, 1.0, edgeDepth));
     // A curved clear lens: the sharp backdrop bends strongly in the bevel, then
     // relaxes inside the glass. Blurring that sample would erase the refraction.
     float flex = sin(progress * 3.14159265) * card;
-    float lensPower = min(mix(48.0, 30.0, gentleBody) * uDriftScale, band * 1.65) * (1.0 + flex * 0.12) * mix(1.0, 1.55, uPlayerMaterial);
+    float lensPower = min(mix(48.0, 30.0, gentleBody) * uDriftScale, band * 1.65) * (1.0 + flex * 0.12);
     vec2 nd = local / halfSize;
     float warp = (1.0 + 0.12 * min(dot(nd, nd) * 0.5, 1.0)) / 1.06;
     vec2 refracted = centre + local * warp + normal * lensPower * roundedBend;
@@ -1509,8 +1523,10 @@ void main() {
         // roundedBend falls to zero at the rim, which parked the large player's
         // reflection about a quarter of the way in. Its wave rays keep bending all
         // the way out, so the light reaches the very top and bottom of the glass.
-        float rimBend = 1.0 - smoothstep(0.4, 1.0, edgeDepth);
-        vec2 wavePoint = mix(refracted, centre + local * warp - normal * lensPower * rimBend, uPlayerMaterial);
+        // The wave keeps the deeper player lens it was tuned with, independent of the
+        // calmer glass the card itself now shows.
+        float rimBend = 1.0 - smoothstep(0.4, 1.0, clamp(-dist / max(waveRadius, 1.0), 0.0, 1.0));
+        vec2 wavePoint = mix(refracted, centre + local * warp - normal * lensPower * mix(1.0, 1.55, uPlayerMaterial) * rimBend, uPlayerMaterial);
         // The large player keeps its own wave; the tiny pill has its own tuning.
         vec4 wave;
         // Only one wave is evaluated outside a short crossfade; both together were

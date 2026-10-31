@@ -18,6 +18,7 @@ import android.widget.ImageView
 import android.widget.TextView
 import com.carter.glasslauncher.gl.GlassRenderer
 import com.carter.glasslauncher.gl.MusicPlayerFrame
+import com.carter.glasslauncher.gl.PlayerTween
 import com.carter.glasslauncher.ui.view.SegmentedNav
 import kotlin.math.abs
 
@@ -113,7 +114,13 @@ class MusicPlayerController(
         val newTitle = state.title.ifBlank { "Music" }
         if (title.text.toString() != newTitle) title.text = newTitle
         if (artist.text.toString() != state.artist) artist.text = state.artist
-        if (shownArtwork !== state.artwork) { shownArtwork = state.artwork; art.setImageBitmap(state.artwork) }
+        if (shownArtwork !== state.artwork) {
+            shownArtwork = state.artwork
+            // Upload ahead of time: the first draw of a new bitmap otherwise stalls the
+            // frame where the art fades in at the end of the opening.
+            state.artwork?.prepareToDraw()
+            art.setImageBitmap(state.artwork)
+        }
         toggle.paused = !state.isPlaying
         toggle.contentDescription = if (state.isPlaying) "Pause" else "Play"
         fun available(action: Long) = state.actions and action != 0L
@@ -202,8 +209,13 @@ class MusicPlayerController(
             if (end == 0f) finishClose() else finishOpen()
             return
         }
+        val length = ((if (end > progress) 1350L else 1150L) * abs(end - progress)).toLong().coerceAtLeast(180L)
+        // The glass runs on its own clock at every vsync; this animator only drives the
+        // view fades, so a late UI frame no longer drops a glass frame.
+        renderer.playerTween = PlayerTween(progress, end, System.nanoTime(), length * 1_000_000L)
+        surface.renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
         animator = ValueAnimator.ofFloat(progress, end).apply {
-            duration = ((if (end > progress) 2200L else 1900L) * abs(end - progress)).toLong().coerceAtLeast(180L)
+            duration = length
             interpolator = LinearInterpolator()
             addUpdateListener { apply(it.animatedValue as Float) }
             addListener(object : AnimatorListenerAdapter() {
@@ -211,11 +223,17 @@ class MusicPlayerController(
                 override fun onAnimationCancel(animation: Animator) { cancelled = true }
                 override fun onAnimationEnd(animation: Animator) {
                     if (cancelled) return
+                    endTween()
                     if (end == 0f) finishClose() else finishOpen()
                 }
             })
             start()
         }
+    }
+
+    private fun endTween() {
+        renderer.playerTween = null
+        surface.renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
     }
 
     private fun apply(t: Float) {
@@ -254,6 +272,7 @@ class MusicPlayerController(
     }
     fun stop() {
         generation++; animator?.cancel(); animator = null
+        endTween()
         val wasActive = isActive
         progress = 0f; isActive = false; opening = false
         panel.visibility = View.GONE; nav.alpha = 1f; dot.alpha = 1f; dot.isClickable = true; clock.alpha = 1f
