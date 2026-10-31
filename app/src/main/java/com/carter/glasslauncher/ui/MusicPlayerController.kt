@@ -158,11 +158,11 @@ class MusicPlayerController(
         val l = (pos[0] - rootPos[0]).toFloat(); val t = (pos[1] - rootPos[1]).toFloat()
         dock.getLocationInWindow(pos)
         val dockTop = (pos[1] - rootPos[1]).toFloat() - dock.translationY
-        // Same width as the mini player; it drops from the pill into a card that ends a
-        // clear gap above the dock.
+        // Same width as the mini player and starting where it sits: the pill becomes the
+        // card's top, which ends a clear gap above the dock.
         val width = nav.width
         val x = l
-        val playerTop = t + nav.height + dp(PILL_GAP)
+        val playerTop = t
         val height = (dockTop - dp(DOCK_GAP) - playerTop).toInt()
         // A fresh seed per opening so the liquid never moves exactly the same way twice.
         geometry = MusicPlayerFrame(0f, l, t, l + nav.width, t + nav.height,
@@ -264,8 +264,6 @@ class MusicPlayerController(
     private companion object {
         const val CONTROLS_HEIGHT = 128f
         const val ART_INSET = 14f
-        /** Gap in dp between the mini player and the card it drops into. */
-        const val PILL_GAP = 12f
         /** Breathing room in dp between the card and the dock. */
         const val DOCK_GAP = 24f
     }

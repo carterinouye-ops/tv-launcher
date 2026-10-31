@@ -256,24 +256,24 @@ class GlassRenderer : GLSurfaceView.Renderer {
         panels[1].dynamic = playerT > 0f
         if (player.right > player.left) {
             // Two beats: the clock collapses in and blooms into the large player's glass
-            // canvas, leaving a pill-sized slot at its top; the pill drops into that slot
-            // and the two become one card (the clock half is drawn in drawPanel).
+            // canvas just below the pill; the pill then reaches down to it and the two
+            // become one card whose top is the pill (the clock half is drawn in drawPanel).
             val d = displayDensity
             val seed = player.seed * 6.2831855f
             val fall = ((playerT - PILL_FALL) / (PILL_LAND - PILL_FALL)).coerceIn(0f, 1f)
             panels[0].apply {
                 if (playerT < PILL_LAND) {
-                    // Falling: gravity-eased, stretching a little in flight.
-                    val drop = (player.expandedTop - player.top) * fall * fall
-                    val stretch = kotlin.math.sin(fall * Math.PI).toFloat() * 5f * d
-                    left = player.left + stretch * .5f
-                    right = player.right - stretch * .5f
-                    top = player.top + drop - stretch * .6f
-                    bottom = player.bottom + drop + stretch * .4f
-                    cornerRadius = (bottom - top) * .5f
+                    // Dropping: the pill's underside sags toward the canvas, gravity-eased.
+                    val sag = CANVAS_GAP * d * fall * fall
+                    val pinch = kotlin.math.sin(fall * Math.PI).toFloat() * 4f * d
+                    left = player.left + pinch * .5f
+                    right = player.right - pinch * .5f
+                    top = player.top
+                    bottom = player.bottom + sag
+                    cornerRadius = (player.bottom - player.top) * .5f
                     // Apple-style spacing: within GLASS_SPACING of the canvas a neck reaches
                     // down to it, thickening as the gap closes, so they join before touching.
-                    val gap = player.expandedTop + (player.bottom - player.top) - bottom
+                    val gap = player.bottom + CANVAS_GAP * d - bottom
                     val proximity = (1f - gap / (GLASS_SPACING * d)).coerceIn(0f, 1f)
                     if (fall > 0f && proximity > 0f) {
                         val bridge = proximity * proximity * (3f - 2f * proximity)
@@ -735,9 +735,9 @@ class GlassRenderer : GLSurfaceView.Renderer {
                     (bottom - top) * .5f, panel.cornerRadius * sx, inputScale)
                 if (playerClock) {
                     // Collapse into the large player's canvas, not the clock's own card,
-                    // stopping a pill's height short of the top for the pill to land in.
+                    // stopping a small gap below the pill, which then joins it.
                     val p = drawingPlayer
-                    val canvasTop = p.expandedTop + (p.bottom - p.top)
+                    val canvasTop = p.bottom + CANVAS_GAP * displayDensity
                     clockSinkX = (p.expandedLeft + p.expandedRight) * .5f * sx
                     clockSinkY = (canvasTop + p.expandedBottom) * .5f * sy
                     clockState.update(clockTransfer, clockSinkX, clockSinkY,
@@ -900,6 +900,8 @@ class GlassRenderer : GLSurfaceView.Renderer {
         /** The pill starts to drop toward the canvas, and lands in it. */
         private const val PILL_FALL = .40f
         private const val PILL_LAND = .62f
+        /** Gap in dp between the pill and the clock's canvas before they join. */
+        private const val CANVAS_GAP = 12f
         /** Corner radius in dp shared by the clock's canvas and the finished card. */
         private const val PLAYER_CORNER = 28f
         /** Distance in dp at which separate glass starts to bridge, like Apple's container spacing. */
