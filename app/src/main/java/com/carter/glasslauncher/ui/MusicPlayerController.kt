@@ -50,8 +50,8 @@ class MusicPlayerController(
         clipToOutline = true
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     }
-    private val title = label(19f, Color.WHITE).apply { gravity = Gravity.CENTER }
-    private val artist = label(14f, 0xDDE6EAF0.toInt()).apply { gravity = Gravity.CENTER }
+    private val title = label(17f, Color.WHITE).apply { gravity = Gravity.CENTER }
+    private val artist = label(13f, 0xDDE6EAF0.toInt()).apply { gravity = Gravity.CENTER }
     private val previous = PlayerButton(context, "previous")
     private val toggle = PlayerButton(context, "toggle")
     private val next = PlayerButton(context, "next")
@@ -70,14 +70,9 @@ class MusicPlayerController(
 
     init {
         // Vertical card: title, artist and controls over the wave on top, album art below.
-        root.addView(panel, FrameLayout.LayoutParams(dp(PLAYER_WIDTH), dp(PLAYER_HEIGHT)))
-        panel.addView(title, params(PLAYER_WIDTH - 96f, 30f, 48f, 26f))
-        panel.addView(artist, params(PLAYER_WIDTH - 96f, 22f, 48f, 58f))
-        panel.addView(previous, params(56f, 56f, PLAYER_WIDTH / 2f - 102f, 96f))
-        panel.addView(toggle, params(64f, 64f, PLAYER_WIDTH / 2f - 32f, 92f))
-        panel.addView(next, params(56f, 56f, PLAYER_WIDTH / 2f + 46f, 96f))
-        panel.addView(close, params(30f, 30f, PLAYER_WIDTH - 46f, 16f))
-        panel.addView(art, params(ART_SIZE, ART_SIZE, ART_INSET, CONTROLS_HEIGHT))
+        // Sizes depend on the pill's width and the room above the dock; see measure().
+        root.addView(panel, FrameLayout.LayoutParams(0, 0))
+        listOf(title, artist, previous, toggle, next, close, art).forEach { panel.addView(it) }
         previous.setOnClickListener { observer.transport("previous") }
         toggle.setOnClickListener { observer.transport("toggle") }
         next.setOnClickListener { observer.transport("next") }
@@ -161,17 +156,31 @@ class MusicPlayerController(
         val rootPos = IntArray(2); val pos = IntArray(2)
         root.getLocationInWindow(rootPos); nav.getLocationInWindow(pos)
         val l = (pos[0] - rootPos[0]).toFloat(); val t = (pos[1] - rootPos[1]).toFloat()
-        val width = dp(PLAYER_WIDTH)
-        val height = minOf(dp(PLAYER_HEIGHT), root.height - t.toInt() - dp(16f))
-        val x = (root.width - width) / 2f
-        val playerTop = t
+        dock.getLocationInWindow(pos)
+        val dockTop = (pos[1] - rootPos[1]).toFloat() - dock.translationY
+        // Same width as the mini player; it drops from the pill into a card that ends a
+        // clear gap above the dock.
+        val width = nav.width
+        val x = l
+        val playerTop = t + nav.height + dp(PILL_GAP)
+        val height = (dockTop - dp(DOCK_GAP) - playerTop).toInt()
         // A fresh seed per opening so the liquid never moves exactly the same way twice.
         geometry = MusicPlayerFrame(0f, l, t, l + nav.width, t + nav.height,
             x, playerTop, x + width, playerTop + height, kotlin.random.Random.nextFloat(),
             waveBottom = playerTop + dp(CONTROLS_HEIGHT))
         panel.layoutParams = FrameLayout.LayoutParams(width, height).apply { leftMargin = x.toInt(); topMargin = playerTop.toInt() }
-        // A short screen shrinks the art rather than letting it spill past the glass.
-        val artSize = minOf(dp(ART_SIZE), height - dp(CONTROLS_HEIGHT + ART_INSET))
+        val w = width / density
+        fun place(view: View, vw: Float, vh: Float, vx: Float, vy: Float) {
+            view.layoutParams = params(vw, vh, vx, vy)
+        }
+        place(title, w - 80f, 26f, 40f, 16f)
+        place(artist, w - 80f, 20f, 40f, 42f)
+        place(previous, 48f, 48f, w / 2f - 84f, 70f)
+        place(toggle, 56f, 56f, w / 2f - 28f, 66f)
+        place(next, 48f, 48f, w / 2f + 36f, 70f)
+        place(close, 28f, 28f, w - 38f, 10f)
+        // The art fills what is left below the controls, as large a square as fits.
+        val artSize = minOf(width - dp(2 * ART_INSET), height - dp(CONTROLS_HEIGHT + ART_INSET))
         art.layoutParams = FrameLayout.LayoutParams(artSize, artSize).apply {
             leftMargin = (width - artSize) / 2; topMargin = dp(CONTROLS_HEIGHT)
         }
@@ -215,15 +224,12 @@ class MusicPlayerController(
         val reveal = smooth(.86f, 1f, t)
         panel.alpha = reveal
         panel.translationY = dp(7f) * (1f - reveal)
-        nav.alpha = 1f - smooth(.18f, .38f, t)
+        // The pill's labels go as it starts to drop into the canvas.
+        nav.alpha = 1f - smooth(.36f, .48f, t)
         dot.alpha = 1f - smooth(0f, .18f, t)
         dot.isFocusable = t <= 0f
         dot.isClickable = t <= 0f
         clock.alpha = 1f - smooth(0f, .12f, t)
-        // The dock steps back under the tall card so the album art reads on its own.
-        val recede = smooth(.30f, .85f, t)
-        dock.alpha = 1f - .72f * recede
-        dock.translationY = dp(26f) * recede
         surface.requestRender()
     }
 
@@ -240,7 +246,6 @@ class MusicPlayerController(
     private fun finishClose() {
         panel.visibility = View.GONE
         nav.alpha = 1f; dot.alpha = 1f; dot.isClickable = true; clock.alpha = 1f
-        dock.alpha = 1f; dock.translationY = 0f
         progress = 0f; isActive = false
         renderer.musicPlayer = geometry.copy(progress = 0f)
         onActiveChanged(false)
@@ -252,17 +257,17 @@ class MusicPlayerController(
         val wasActive = isActive
         progress = 0f; isActive = false; opening = false
         panel.visibility = View.GONE; nav.alpha = 1f; dot.alpha = 1f; dot.isClickable = true; clock.alpha = 1f
-        dock.alpha = 1f; dock.translationY = 0f
         renderer.musicPlayer = MusicPlayerFrame()
         if (wasActive) onActiveChanged(false)
         surface.requestRender()
     }
     private companion object {
-        const val PLAYER_WIDTH = 340f
-        const val CONTROLS_HEIGHT = 172f
-        const val ART_INSET = 20f
-        const val ART_SIZE = PLAYER_WIDTH - 2 * ART_INSET
-        const val PLAYER_HEIGHT = CONTROLS_HEIGHT + ART_SIZE + ART_INSET
+        const val CONTROLS_HEIGHT = 128f
+        const val ART_INSET = 14f
+        /** Gap in dp between the mini player and the card it drops into. */
+        const val PILL_GAP = 12f
+        /** Breathing room in dp between the card and the dock. */
+        const val DOCK_GAP = 24f
     }
 
     private fun smooth(a: Float, b: Float, value: Float): Float {
