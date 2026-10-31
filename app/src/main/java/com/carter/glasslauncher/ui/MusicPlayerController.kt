@@ -209,7 +209,7 @@ class MusicPlayerController(
             if (end == 0f) finishClose() else finishOpen()
             return
         }
-        val length = ((if (end > progress) 1350L else 1150L) * abs(end - progress)).toLong().coerceAtLeast(180L)
+        val length = ((if (end > progress) 950L else 850L) * abs(end - progress)).toLong().coerceAtLeast(180L)
         // The glass runs on its own clock at every vsync; this animator only drives the
         // view fades, so a late UI frame no longer drops a glass frame.
         renderer.playerTween = PlayerTween(progress, end, System.nanoTime(), length * 1_000_000L)
@@ -239,7 +239,8 @@ class MusicPlayerController(
     private fun apply(t: Float) {
         progress = t
         renderer.musicPlayer = geometry.copy(progress = t)
-        val reveal = smooth(.86f, 1f, t)
+        // Content arrives as the pill merges into the card, not after it settles.
+        val reveal = smooth(.60f, .82f, t)
         panel.alpha = reveal
         panel.translationY = dp(7f) * (1f - reveal)
         // The pill's labels go as it starts to drop into the canvas.
