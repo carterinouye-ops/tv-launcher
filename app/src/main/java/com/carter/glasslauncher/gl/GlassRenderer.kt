@@ -1541,8 +1541,14 @@ void main() {
         // the way out, so the light reaches the very top and bottom of the glass.
         // The wave keeps the deeper player lens it was tuned with, independent of the
         // calmer glass the card itself now shows.
-        float rimBend = 1.0 - smoothstep(0.4, 1.0, clamp(-dist / max(waveRadius, 1.0), 0.0, 1.0));
-        vec2 wavePoint = mix(refracted, centre + local * warp - normal * lensPower * mix(1.0, 1.55, uPlayerMaterial) * rimBend, uPlayerMaterial);
+        float waveDepth = clamp(-dist / max(waveRadius, 1.0), 0.0, 1.0);
+        float rimBend = 1.0 - smoothstep(0.4, 1.0, waveDepth);
+        // The distance-field normal flips direction along the diagonals running in from
+        // each corner, which cut two bright seams through the wave on the tall card.
+        // Deeper in, bend along a smooth elliptical field that has no such seam.
+        vec2 ellipseNormal = normalize(local / max(halfSize * halfSize, vec2(1.0)) + vec2(0.0, 1e-6));
+        vec2 waveNormal = normalize(mix(normal, ellipseNormal, smoothstep(0.08, 0.30, waveDepth)));
+        vec2 wavePoint = mix(refracted, centre + local * warp - waveNormal * lensPower * mix(1.0, 1.55, uPlayerMaterial) * rimBend, uPlayerMaterial);
         // The large player keeps its own wave; the tiny pill has its own tuning.
         vec4 wave;
         // Only one wave is evaluated outside a short crossfade; both together were
