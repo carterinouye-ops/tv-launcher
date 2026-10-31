@@ -97,6 +97,7 @@ class GlassRenderer : GLSurfaceView.Renderer {
     val panels = Array(MAX_PANELS) { GlassPanel() }
     @Volatile var musicPlayer = MusicPlayerFrame()
     @Volatile var playerTween: PlayerTween? = null
+    private val canvasScratch = FloatArray(2)
     private val extraScratch = FloatArray(8)
     private var drawingPlayer = MusicPlayerFrame()
     @Volatile var musicWave = MusicWaveFrame()
@@ -158,10 +159,13 @@ class GlassRenderer : GLSurfaceView.Renderer {
     // The small nav PNG and every moving liquid shape are drawn above that cache.
     private var backdropFramebuffer = 0
     /** Reduced-resolution music wave, rendered once per frame while the player animates or is open. */
-    private var waveFramebuffer = 0
-    private var waveTexture = 0
-    private var waveTexWidth = 0
-    private var waveTexHeight = 0
+    // Two wave targets: a cheap one for the open/close animation and a sharp one for the
+    // resting player, whose strip is small enough to shade at higher resolution.
+    private val waveFramebuffers = IntArray(2)
+    private val waveTextures = IntArray(2)
+    private val waveTexWidths = IntArray(2)
+    private val waveTexHeights = IntArray(2)
+    private val waveScissors = Array(2) { IntArray(4) }
     private var waveProgram: Program? = null
     private var waveTexReady = false
     private var backdropTexture = 0
@@ -214,7 +218,7 @@ class GlassRenderer : GLSurfaceView.Renderer {
         sharpTexture = 0; blurTexture = 0; maskTexture = 0; normalsTexture = 0
         backdropFramebuffer = 0; backdropTexture = 0
         backdropWidth = 0; backdropHeight = 0
-        waveFramebuffer = 0; waveTexture = 0; waveTexWidth = 0; waveTexHeight = 0
+        waveFramebuffers.fill(0); waveTextures.fill(0); waveTexWidths.fill(0); waveTexHeights.fill(0)
         backdropDirty = true
         staticGeometry.fill(Float.NaN)
         wallpaperProgram = Program(WALLPAPER_FRAGMENT_SRC)
@@ -287,10 +291,8 @@ class GlassRenderer : GLSurfaceView.Renderer {
                     // Measure to the canvas as it is right now: it is still blooming out of
                     // the orb, so the two grow toward each other and meet as it forms.
                     val canvasTop = player.bottom + CANVAS_GAP * d
-                    val canvasHalf = (player.expandedBottom - canvasTop) * .5f
-                    val orb = min(canvasHalf * .58f, 68f * d)
-                    val bloom = LiquidMotion.smooth(ClockWidgetState.BLOOM_START, 1f, playerClockTransfer(playerT))
-                    val gap = canvasTop + canvasHalf - (orb + (canvasHalf - orb) * bloom) - bottom
+                    playerCanvasHalf(player, canvasScratch)
+                    val gap = (canvasTop + player.expandedBottom) * .5f - canvasScratch[1] - bottom
                     val proximity = (1f - gap / (GLASS_SPACING * d)).coerceIn(0f, 1f)
                     if (fall > 0f && proximity > 0f) {
                         val bridge = proximity * proximity * (3f - 2f * proximity)
@@ -600,8 +602,13 @@ class GlassRenderer : GLSurfaceView.Renderer {
         val panel = panels[0]
         val program = waveProgram ?: return
         if (program.id == 0 || drawingPlayer.progress <= 0f || panel.right <= panel.left || waveAmount(panel) <= 0f) return
-        val w = max(1, surfaceWidth / WAVE_DIV); val h = max(1, surfaceHeight / WAVE_DIV)
-        if (waveFramebuffer == 0 || waveTexWidth != w || waveTexHeight != h) {
+        val slot = if (drawingPlayer.progress >= 1f) 1 else 0
+        val div = if (slot == 1) WAVE_DIV_REST else WAVE_DIV
+        val waveScissor = waveScissors[slot]
+        var waveFramebuffer = waveFramebuffers[slot]
+        var waveTexture = waveTextures[slot]
+        val w = max(1, (surfaceWidth / div).toInt()); val h = max(1, (surfaceHeight / div).toInt())
+        if (waveFramebuffer == 0 || waveTexWidths[slot] != w || waveTexHeights[slot] != h) {
             if (waveFramebuffer != 0) { framebufferId[0] = waveFramebuffer; GLES30.glDeleteFramebuffers(1, framebufferId, 0) }
             if (waveTexture != 0) { textureId[0] = waveTexture; GLES20.glDeleteTextures(1, textureId, 0) }
             GLES20.glGenTextures(1, textureId, 0)
@@ -625,46 +632,80 @@ class GlassRenderer : GLSurfaceView.Renderer {
                 Log.w("GlassSurface", "Wave texture unavailable; drawing the wave per pixel")
                 framebufferId[0] = waveFramebuffer; GLES30.glDeleteFramebuffers(1, framebufferId, 0)
                 textureId[0] = waveTexture; GLES20.glDeleteTextures(1, textureId, 0)
-                waveFramebuffer = 0; waveTexture = 0
+                waveFramebuffers.fill(0); waveTextures.fill(0)
                 waveProgram = null
                 return
             }
-            waveTexWidth = w; waveTexHeight = h
+            waveTexWidths[slot] = w; waveTexHeights[slot] = h
+            waveFramebuffers[slot] = waveFramebuffer; waveTextures[slot] = waveTexture
+            // A fresh texture holds garbage: the first frame clears all of it.
+            waveScissor[0] = 0; waveScissor[1] = 0; waveScissor[2] = w; waveScissor[3] = h
         }
         val sx = if (windowWidth > 0) surfaceWidth.toFloat() / windowWidth else 1f
         val sy = if (windowHeight > 0) surfaceHeight.toFloat() / windowHeight else 1f
         waveRect(panel, sx, sy)
         // The glass refracts wave rays up to its lens power beyond the rim; cover that reach.
         val reach = 50f * sx
-        val l = min(panel.left * sx, waveRectScratch[0]) - reach
-        val r = max(panel.right * sx, waveRectScratch[2]) + reach
-        val t = min(panel.top * sy, waveRectScratch[1]) - reach
-        val b = max(panel.bottom * sy, waveRectScratch[3]) + reach
+        // Once open, the light lives in the wave's strip (plus its bend); the card below
+        // it never shows any, so shading the whole card was wasted work.
+        val strip = drawingPlayer.progress >= 1f
+        val l = (if (strip) waveRectScratch[0] else min(panel.left * sx, waveRectScratch[0])) - reach
+        val r = (if (strip) waveRectScratch[2] else max(panel.right * sx, waveRectScratch[2])) + reach
+        val t = (if (strip) waveRectScratch[1] else min(panel.top * sy, waveRectScratch[1])) - reach
+        val b = (if (strip) waveRectScratch[3] else max(panel.bottom * sy, waveRectScratch[3])) + reach
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, waveFramebuffer)
         GLES20.glViewport(0, 0, w, h)
         GLES20.glDisable(GLES20.GL_BLEND)
+        // Clear and shade only the wave's own region (plus last frame's, so a shrinking
+        // wave leaves nothing behind): the texture spans the whole screen, the wave a strip.
+        val sx0 = max(0, (l / div).toInt() - 2); val sx1 = min(w, (r / div).toInt() + 2)
+        val sy0 = max(0, ((surfaceHeight - b) / div).toInt() - 2); val sy1 = min(h, ((surfaceHeight - t) / div).toInt() + 2)
+        val cx0 = min(sx0, waveScissor[0]); val cy0 = min(sy0, waveScissor[1])
+        val cx1 = max(sx1, waveScissor[2]); val cy1 = max(sy1, waveScissor[3])
+        waveScissor[0] = sx0; waveScissor[1] = sy0; waveScissor[2] = sx1; waveScissor[3] = sy1
+        GLES20.glEnable(GLES20.GL_SCISSOR_TEST)
+        GLES20.glScissor(cx0, cy0, max(0, cx1 - cx0), max(0, cy1 - cy0))
         GLES20.glClearColor(0f, 0f, 0f, 0f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
         GLES20.glClearColor(0f, 0f, 0f, 1f)
+        GLES20.glScissor(sx0, sy0, max(0, sx1 - sx0), max(0, sy1 - sy0))
         program.use()
         setWaveUniforms(program, panel)
         GLES20.glUniform4f(program.u("uWaveRect"), waveRectScratch[0], waveRectScratch[1], waveRectScratch[2], waveRectScratch[3])
         GLES20.glUniform2f(program.u("uScreen"), surfaceWidth.toFloat(), surfaceHeight.toFloat())
-        GLES20.glUniform1f(program.u("uWaveDiv"), WAVE_DIV.toFloat())
+        GLES20.glUniform1f(program.u("uWaveDiv"), div)
         bindQuad(program, l / surfaceWidth * 2f - 1f, 1f - b / surfaceHeight * 2f,
             r / surfaceWidth * 2f - 1f, 1f - t / surfaceHeight * 2f)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        GLES20.glDisable(GLES20.GL_SCISSOR_TEST)
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
         GLES20.glViewport(0, 0, surfaceWidth, surfaceHeight)
         bindTexture(WAVE_UNIT, waveTexture)
         waveTexReady = true
     }
 
-    /** The clock's morph progress at a given opening progress: gather, then bloom. */
-    private fun playerClockTransfer(p: Float): Float {
-        val u = (p / CANVAS_FORMED).coerceIn(0f, 1f)
-        return if (u < GATHER_SHARE) u / GATHER_SHARE * ClockWidgetState.GATHER_END
-            else ClockWidgetState.BLOOM_START + (u - GATHER_SHARE) / (1f - GATHER_SHARE) * (1f - ClockWidgetState.BLOOM_START)
+    /** The clock's morph progress at a given opening progress. */
+    private fun playerClockTransfer(p: Float): Float = (p / CANVAS_FORMED).coerceIn(0f, 1f)
+
+    /**
+     * How far the card-shaped body has filled out, 0..1. It starts as the ink first pools
+     * and keeps growing while the digits are still pouring in, so there is no orb stage.
+     */
+    private fun playerCanvasGrowth(p: Float): Float {
+        val e = LiquidMotion.smooth(.16f, 1f, playerClockTransfer(p))
+        return 1f - (1f - e) * (1f - e) * .6f - (1f - e) * .4f
+    }
+
+    /** The growing body's half size in root px, from a small card to the full canvas. */
+    private fun playerCanvasHalf(p: MusicPlayerFrame, out: FloatArray) {
+        val canvasTop = p.bottom + CANVAS_GAP * displayDensity
+        val fullW = (p.expandedRight - p.expandedLeft) * .5f
+        val fullH = (p.expandedBottom - canvasTop) * .5f
+        val g = playerCanvasGrowth(p.progress)
+        // Nearly card-sized from the start: the ink fills a forming card rather than
+        // inflating one from a small bubble.
+        out[0] = fullW * (.72f + .28f * g)
+        out[1] = fullH * (.48f + .52f * g)
     }
 
     private fun drawPanel(panel: GlassPanel) {
@@ -768,6 +809,19 @@ class GlassRenderer : GLSurfaceView.Renderer {
                     clockState.update(clockTransfer, clockSinkX, clockSinkY,
                         (p.expandedRight - p.expandedLeft) * .5f * sx, (p.expandedBottom - canvasTop) * .5f * sy,
                         PLAYER_CORNER * displayDensity * sx, inputScale)
+                    // One motion: the body is card-shaped from the start and grows as the
+                    // ink arrives, rather than gathering into an orb and then blooming.
+                    playerCanvasHalf(p, canvasScratch)
+                    clockState.core[0] = canvasScratch[0] * sx
+                    clockState.core[1] = canvasScratch[1] * sy
+                    clockState.core[2] = min(PLAYER_CORNER * displayDensity * sx, min(clockState.core[0], clockState.core[1]))
+                    // Each digit group pours into its own part of the card, so it fills
+                    // across its width instead of everything meeting at one point.
+                    for (i in 0..2) {
+                        clockState.targets[i * 4] = clockSinkX + (i - 1) * clockState.core[0] * .55f
+                        clockState.targets[i * 4 + 1] = clockSinkY - clockState.core[1] * .15f
+                        clockState.targets[i * 4 + 2] = min(clockState.core[0], clockState.core[1]) * .5f
+                    }
                 }
                 clockFlow.update((clockTransfer / ClockWidgetState.GATHER_END).coerceIn(0f, 1f), cx, cy, 190f * inputScale, 64f * inputScale,
                     0f, sx, mw, mh, field?.anchors ?: fallbackAnchors,
@@ -815,6 +869,7 @@ class GlassRenderer : GLSurfaceView.Renderer {
             GLES20.glUniform4fv(program.u("uMergeModes[0]"), 3, widgetState.modes, 0)
         }
         GLES20.glUniform2f(program.u("uClockSink"), clockSinkX, clockSinkY)
+        GLES20.glUniform1f(program.u("uClockPoolBox"), if (playerClock) 1f else 0f)
         GLES20.glUniform1f(program.u("uClockProgress"), clockTransfer)
         if (clockTransfer >= 0f) GLES20.glUniform4fv(program.u("uClockCore"), 1, clockState.core, 0)
         bindQuad(program, unionL / surfaceWidth * 2f - 1f,
@@ -917,15 +972,15 @@ class GlassRenderer : GLSurfaceView.Renderer {
 
     companion object {
         const val MAX_PANELS = 4
-        private const val WAVE_DIV = 3
+        private const val WAVE_DIV = 3f
+        /** The resting player shades only its strip, so it affords a sharper wave. */
+        private const val WAVE_DIV_REST = 2f
         private const val NO_REVEAL_LIMIT = 1e9f
         private const val WAVE_UNIT = 5
         /** Opening progress where the clock has bloomed into the player's full canvas. */
         private const val CANVAS_FORMED = .58f
-        /** Share of that time spent gathering; the rest blooms, with no pause between. */
-        private const val GATHER_SHARE = .40f
-        /** The pill reaches down while the canvas is still blooming, and joins it as it forms. */
-        private const val PILL_FALL = .26f
+        /** The pill reaches down while the body is still filling out, and joins it as it forms. */
+        private const val PILL_FALL = .20f
         private const val PILL_LAND = .58f
         /** Gap in dp between the pill and the clock's canvas before they join. */
         private const val CANVAS_GAP = 12f
@@ -1039,7 +1094,7 @@ void main() {
 
         private fun clockWidgetFragment(): String {
             var source = standardFragment().replace("uniform vec4 uInputShape;",
-                "uniform vec4 uInputShape;\nuniform vec4 uClockCore;\nuniform float uClockProgress;\nuniform vec2 uClockSink;")
+                "uniform vec4 uInputShape;\nuniform vec4 uClockCore;\nuniform float uClockProgress;\nuniform vec2 uClockSink;\nuniform float uClockPoolBox;")
             val start = source.indexOf("vec3 evaluateSurface(")
             val end = source.indexOf("void main()", start)
             source = source.replaceRange(start, end, CLOCK_WIDGET_SURFACE)
@@ -1062,7 +1117,9 @@ vec3 evaluateSurface(vec2 p) {
     float metric = min(halfSize.x, halfSize.y);
     vec3 ellipse = vec3((len - 1.0) * metric, q / max(len, 0.001) / halfSize * metric);
     vec3 box = roundedSurface(p - uClockSink, halfSize, min(uClockCore.z, metric));
-    vec3 pool = mix(ellipse, box, smoothstep(0.56, 1.0, uClockProgress));
+    // The player pours the ink straight into a card-shaped body (uClockPoolBox 1)
+    // instead of the clock's usual round orb first.
+    vec3 pool = mix(ellipse, box, max(smoothstep(0.56, 1.0, uClockProgress), uClockPoolBox));
     // Let the source streams feed one round reservoir, then hold that orb before bloom.
     // After gathering, evaluate only the reservoir: three coincident drops must not add
     // ridges or widen the sphere as the card begins to expand.
