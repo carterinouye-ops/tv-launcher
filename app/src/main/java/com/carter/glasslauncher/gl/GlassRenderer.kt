@@ -370,6 +370,11 @@ class GlassRenderer : GLSurfaceView.Renderer {
             for (i in 0 until count) drawPanel(panels[i])
         }
         GLES20.glDisable(GLES20.GL_BLEND)
+        // The surface is RGBA so the display composer can scan it out directly; it is the
+        // bottom layer, so force it fully opaque (blending leaves alpha below 1).
+        GLES20.glColorMask(false, false, false, true)
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+        GLES20.glColorMask(true, true, true, true)
         exportPanelDirectory?.takeIf { panels[0].right > panels[0].left &&
             panels[2].right > panels[2].left && !panels[0].musicHost }?.let { directory ->
             exportPanelDirectory = null

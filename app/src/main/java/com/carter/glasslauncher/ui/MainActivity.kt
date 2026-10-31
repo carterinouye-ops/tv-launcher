@@ -145,7 +145,11 @@ class MainActivity : AppCompatActivity() {
 
         binding.glGlass.setEGLContextClientVersion(3)
         // This is a 2D renderer: depth and stencil buffers only waste bandwidth.
-        binding.glGlass.setEGLConfigChooser(8, 8, 8, 0, 0, 0)
+        // RGBA, not RGBX: this TV's MediaTek composer only takes RGBA layers directly. An
+        // RGBX surface fell back to GPU composition, an extra full-screen copy on every
+        // glass frame (60 a second while music plays) that starved the UI of GPU time.
+        binding.glGlass.setEGLConfigChooser(8, 8, 8, 8, 0, 0)
+        binding.glGlass.holder.setFormat(android.graphics.PixelFormat.RGBA_8888)
         binding.glGlass.preserveEGLContextOnPause = true
         // Render the glass and wallpaper at the full 1080p canvas resolution.
         binding.glGlass.holder.setFixedSize(GL_SURFACE_WIDTH, GL_SURFACE_HEIGHT)
@@ -727,6 +731,7 @@ class MainActivity : AppCompatActivity() {
     private fun loadApps() {
         lifecycleScope.launch {
             dockAdapter.submit(appsRepo.loadApps())
+            binding.dockRow.post { binding.dockRow.prewarmTiles() }
         }
     }
 

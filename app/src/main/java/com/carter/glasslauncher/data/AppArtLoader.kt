@@ -41,6 +41,10 @@ object AppArtLoader {
             component?.let { pm.getActivityIcon(it) } ?: pm.getApplicationIcon(app.packageName)
         }.getOrNull()
 
+        // Upload bitmaps to the GPU now, on this background thread. Otherwise the first
+        // frame that shows a new dock page uploads them all at once on the render thread,
+        // which stalled page flips for up to half a second.
+        listOf(banner, icon).forEach { (it as? android.graphics.drawable.BitmapDrawable)?.bitmap?.prepareToDraw() }
         AppArt(banner, icon).also { cache.put(app.id, it) }
     }
 }

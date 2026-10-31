@@ -50,7 +50,16 @@ The minimum Android version is Android 9 (API 28). Enable developer options and 
 ```sh
 adb connect TV_ADDRESS:5555
 adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb shell cmd package compile -m speed -f com.carter.glasslauncher
 adb shell am start -n com.carter.glasslauncher/.ui.MainActivity
+```
+
+The `compile` step matters on low-end TVs: a fresh install otherwise runs uncompiled until the TV's overnight optimisation, and the first scroll through the dock stalled for up to half a second per page.
+
+The music wave reacts to the audio only with the audio-capture permission, which the app does not request itself:
+
+```sh
+adb shell pm grant com.carter.glasslauncher android.permission.RECORD_AUDIO
 ```
 
 Android TV can offer the app as a home-screen launcher. Fire TV uses the included Home redirect accessibility service; enable it in the device's accessibility settings if needed. The optional repair permission lets that service restore its enabled state if Fire OS clears it:

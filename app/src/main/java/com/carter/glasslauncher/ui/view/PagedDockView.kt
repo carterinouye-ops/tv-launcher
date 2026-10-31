@@ -112,6 +112,7 @@ class PagedDockView @JvmOverloads constructor(
             immediate: Boolean,
             focusedChildVisible: Boolean
         ): Boolean = false
+
     }
 
     init {
@@ -125,6 +126,9 @@ class PagedDockView @JvmOverloads constructor(
         isFocusableInTouchMode = false
         descendantFocusability = FOCUS_AFTER_DESCENDANTS
         setHasFixedSize(true)
+        // Bound tiles stay bound when they scroll off: coming back never rebinds them.
+        setItemViewCacheSize(24)
+        recycledViewPool.setMaxRecycledViews(0, 24)
         // No item animator: a rearrange move would otherwise relayout over ~250ms, and
         // anything reading child positions during that window (the page-alignment snap
         // below, focus recovery) sees stale geometry and leaves the row off its boundary.
@@ -193,6 +197,22 @@ class PagedDockView @JvmOverloads constructor(
             super.drawChild(canvas, child, drawingTime)
         } finally {
             canvas.restoreToCount(save)
+        }
+    }
+
+    /**
+     * Builds tiles ahead of time while the main thread is idle, a few per idle pass. A page
+     * flip otherwise inflated five tiles mid-scroll, stalling it for 50-500 ms.
+     */
+    fun prewarmTiles() {
+        val adapter = adapter ?: return
+        var remaining = (adapter.itemCount - childCount).coerceIn(0, 24) - recycledViewPool.getRecycledViewCount(0)
+        if (remaining <= 0) return
+        android.os.Looper.myQueue().addIdleHandler {
+            repeat(3) {
+                if (remaining-- > 0) recycledViewPool.putRecycledView(adapter.createViewHolder(this, 0))
+            }
+            remaining > 0
         }
     }
 
