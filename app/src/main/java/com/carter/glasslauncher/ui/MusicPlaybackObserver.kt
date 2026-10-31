@@ -81,12 +81,14 @@ class MusicPlaybackObserver(context: Context) {
                 else controller.metadata
             val title = metadata?.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty()
             val artist = metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST).orEmpty()
-            // Same song keeps the same Bitmap, so a play/pause is not mistaken for a new track.
-            val sameSong = current?.takeIf { it.packageName == controller.packageName && it.title == title && it.artist == artist }
-            val next = Playing(controller.packageName, title, artist,
-                sameSong?.artwork
-                    ?: metadata?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
-                    ?: metadata?.getBitmap(MediaMetadata.METADATA_KEY_ART),
+            // The cached metadata hands back the same Bitmap on play/pause, so artwork only
+            // changes when the app sends new metadata. Apps often send a new track's title
+            // first and its artwork in a later update, so never pin artwork to the title.
+            val artwork = metadata?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+                ?: metadata?.getBitmap(MediaMetadata.METADATA_KEY_ART)
+            if (artwork !== current?.artwork) android.util.Log.i("MusicPlayer",
+                "Artwork for \"$title\": ${artwork?.let { "${it.width}x${it.height}@${System.identityHashCode(it)}" }}")
+            val next = Playing(controller.packageName, title, artist, artwork,
                 controller.playbackState?.state == PlaybackState.STATE_PLAYING ||
                     (controller.playbackState?.state == PlaybackState.STATE_BUFFERING && current?.isPlaying == true),
                 controller.playbackState?.actions ?: 0L)

@@ -68,17 +68,31 @@ class MusicWaveView(context: Context) : View(context) {
                     val fallback = Color.rgb(70, 157, 225) to Color.rgb(137, 111, 220)
                     if (source == null || source.isRecycled) return@runCatching fallback
                     val palette = Palette.from(source).resizeBitmapArea(4096).maximumColorCount(24).generate()
-                    val primary = palette.dominantSwatch?.rgb ?: fallback.first
+                    // The most common color is usually the background: near-black or white on
+                    // most covers, which the shader brightens into a muddy beige or gray. Score
+                    // swatches by how much of the cover they cover AND how colorful they are.
+                    fun score(swatch: Palette.Swatch): Float {
+                        val (_, saturation, lightness) = swatch.hsl
+                        val usable = 1f - (abs(lightness - .5f) / .42f).coerceIn(0f, 1f).pow(3)
+                        return sqrt(swatch.population.toFloat()) * (.08f + saturation * saturation) * usable
+                    }
+                    val ranked = palette.swatches.sortedByDescending(::score)
+                    val primary = ranked.firstOrNull()?.rgb ?: fallback.first
+                    fun hueGap(color: Int): Float {
+                        val a = FloatArray(3).also { Color.colorToHSV(primary, it) }[0]
+                        val b = FloatArray(3).also { Color.colorToHSV(color, it) }[0]
+                        return min(abs(a - b), 360f - abs(a - b)) / 180f
+                    }
                     fun distance(color: Int): Float {
                         val r = (Color.red(color) - Color.red(primary)) / 255f
                         val g = (Color.green(color) - Color.green(primary)) / 255f
                         val b = (Color.blue(color) - Color.blue(primary)) / 255f
                         return r * r + g * g + b * b
                     }
-                    // Choose a visibly different, well-represented artwork color; avoid
-                    // inventing a rainbow when the cover only contains one color family.
-                    val alternate = palette.swatches.filter { distance(it.rgb) > .10f }
-                        .maxByOrNull { distance(it.rgb) * sqrt(it.population.toFloat()) * (.4f + it.hsl[1]) }
+                    // A visibly different color from the cover for the second strand; a
+                    // single-color cover gets a lighter shade of the same family instead.
+                    val alternate = ranked.drop(1).filter { distance(it.rgb) > .06f && it.hsl[1] > .18f && it.hsl[2] in 0.15f..0.85f }
+                        .maxByOrNull { score(it) * (.35f + hueGap(it.rgb)) }
                         ?.rgb ?: Color.rgb((Color.red(primary) * .65f + 89f).toInt(),
                             (Color.green(primary) * .65f + 89f).toInt(), (Color.blue(primary) * .65f + 89f).toInt())
                     primary to alternate
