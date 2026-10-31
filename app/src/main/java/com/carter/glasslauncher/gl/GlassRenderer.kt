@@ -284,7 +284,13 @@ class GlassRenderer : GLSurfaceView.Renderer {
                     cornerRadius = (player.bottom - player.top) * .5f
                     // Apple-style spacing: within GLASS_SPACING of the canvas a neck reaches
                     // down to it, thickening as the gap closes, so they join before touching.
-                    val gap = player.bottom + CANVAS_GAP * d - bottom
+                    // Measure to the canvas as it is right now: it is still blooming out of
+                    // the orb, so the two grow toward each other and meet as it forms.
+                    val canvasTop = player.bottom + CANVAS_GAP * d
+                    val canvasHalf = (player.expandedBottom - canvasTop) * .5f
+                    val orb = min(canvasHalf * .58f, 68f * d)
+                    val bloom = LiquidMotion.smooth(ClockWidgetState.BLOOM_START, 1f, playerClockTransfer(playerT))
+                    val gap = canvasTop + canvasHalf - (orb + (canvasHalf - orb) * bloom) - bottom
                     val proximity = (1f - gap / (GLASS_SPACING * d)).coerceIn(0f, 1f)
                     if (fall > 0f && proximity > 0f) {
                         val bridge = proximity * proximity * (3f - 2f * proximity)
@@ -654,12 +660,20 @@ class GlassRenderer : GLSurfaceView.Renderer {
         waveTexReady = true
     }
 
+    /** The clock's morph progress at a given opening progress: gather, then bloom. */
+    private fun playerClockTransfer(p: Float): Float {
+        val u = (p / CANVAS_FORMED).coerceIn(0f, 1f)
+        return if (u < GATHER_SHARE) u / GATHER_SHARE * ClockWidgetState.GATHER_END
+            else ClockWidgetState.BLOOM_START + (u - GATHER_SHARE) / (1f - GATHER_SHARE) * (1f - ClockWidgetState.BLOOM_START)
+    }
+
     private fun drawPanel(panel: GlassPanel) {
         val playerClock = panel === panels[1] && drawingPlayer.progress > 0f
         // The pill lands in the clock's canvas and takes over as the card from then on.
         if (playerClock && drawingPlayer.progress >= PILL_LAND) return
-        // The full clock-to-card morph: the ink gathers, then blooms into the canvas.
-        val clockTransfer = if (playerClock) (drawingPlayer.progress / CANVAS_FORMED).coerceIn(0f, 1f) else panel.clockTransfer
+        // The full clock-to-card morph in one motion: the ink gathers and blooms straight
+        // into the canvas, skipping the clock's usual pause as a held orb.
+        val clockTransfer = if (playerClock) playerClockTransfer(drawingPlayer.progress) else panel.clockTransfer
         if (drawPanelAsset(panel)) return
         val patchedHost = panel.musicHost && drawPanelAsset(panel, hostBase = true)
         val program = if (panel.musicHost) musicProgram else if (panel === panels[3]) musicBeadProgram else if (panel.widgetTransfer >= 0f) {
@@ -907,10 +921,12 @@ class GlassRenderer : GLSurfaceView.Renderer {
         private const val NO_REVEAL_LIMIT = 1e9f
         private const val WAVE_UNIT = 5
         /** Opening progress where the clock has bloomed into the player's full canvas. */
-        private const val CANVAS_FORMED = .40f
-        /** The pill starts to drop toward the canvas, and lands in it. */
-        private const val PILL_FALL = .40f
-        private const val PILL_LAND = .62f
+        private const val CANVAS_FORMED = .58f
+        /** Share of that time spent gathering; the rest blooms, with no pause between. */
+        private const val GATHER_SHARE = .40f
+        /** The pill reaches down while the canvas is still blooming, and joins it as it forms. */
+        private const val PILL_FALL = .26f
+        private const val PILL_LAND = .58f
         /** Gap in dp between the pill and the clock's canvas before they join. */
         private const val CANVAS_GAP = 12f
         /** Corner radius in dp shared by the clock's canvas and the finished card. */
@@ -1493,10 +1509,10 @@ void main() {
     // the full thickness inward (0.4 of its half-width), then fades before the
     // centre ridge where opposing normals used to produce a pointed seam.
     float opticalRadius = mix(min(halfSize.x, halfSize.y), max(uClockStrokeRadius, 1.0), clock);
-    // The large player's glass matches the dock: a bevel no deeper than the dock's own
-    // (108 px half-height), so the card stays calm inside and bends at its edges.
+    // The large player is cut from the clock's glass: the same rounded bevel as a digit
+    // stroke runs around its rim, so the card bends light like the time does.
     float waveRadius = mix(opticalRadius, min(halfSize.x, halfSize.y) * 0.58, uPlayerMaterial);
-    opticalRadius = mix(opticalRadius, min(min(halfSize.x, halfSize.y), 108.0 * uDriftScale), uPlayerMaterial);
+    opticalRadius = mix(opticalRadius, max(uClockStrokeRadius, 1.0), uPlayerMaterial);
     float edgeDepth = clamp(-dist / max(opticalRadius, 1.0), 0.0, 1.0);
     float rim = 1.0 - edgeDepth;
     float roundedBend = smoothstep(0.0, 0.4, edgeDepth) * (1.0 - smoothstep(0.4, 1.0, edgeDepth));

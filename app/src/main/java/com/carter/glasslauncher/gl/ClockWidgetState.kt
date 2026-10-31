@@ -12,7 +12,7 @@ internal class ClockWidgetState {
     fun update(t: Float, cx: Float, cy: Float, halfWidth: Float, halfHeight: Float,
                corner: Float, density: Float) {
         val orb = min(halfHeight * .58f, 68f * density)
-        val bloom = LiquidMotion.smooth(.56f, 1f, t)
+        val bloom = LiquidMotion.smooth(BLOOM_START, 1f, t)
         core[0] = orb + (halfWidth - orb) * bloom
         core[1] = orb + (halfHeight - orb) * bloom
         core[2] = orb + (corner - orb) * bloom
@@ -28,5 +28,7 @@ internal class ClockWidgetState {
 
     companion object {
         const val GATHER_END = .43f
+        /** The card starts to bloom out of the orb (the shader uses the same value). */
+        const val BLOOM_START = .56f
     }
 }

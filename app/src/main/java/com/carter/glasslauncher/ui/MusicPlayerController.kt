@@ -243,7 +243,7 @@ class MusicPlayerController(
         panel.alpha = reveal
         panel.translationY = dp(7f) * (1f - reveal)
         // The pill's labels go as it starts to drop into the canvas.
-        nav.alpha = 1f - smooth(.36f, .48f, t)
+        nav.alpha = 1f - smooth(.22f, .36f, t)
         dot.alpha = 1f - smooth(0f, .18f, t)
         dot.isFocusable = t <= 0f
         dot.isClickable = t <= 0f
