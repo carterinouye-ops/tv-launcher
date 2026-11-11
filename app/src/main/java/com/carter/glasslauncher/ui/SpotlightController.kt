@@ -3,6 +3,8 @@ package com.carter.glasslauncher.ui
 import android.animation.ValueAnimator
 import android.content.Intent
 import android.view.View
+import android.view.KeyEvent
+import com.carter.glasslauncher.ui.view.AppFocusDrawable
 import android.view.ViewGroup
 import android.view.animation.PathInterpolator
 import android.view.animation.LinearInterpolator
@@ -21,7 +23,10 @@ data class Spotlight(
     val minutesLeft: Int?,
     val progress: Float?,
     val artwork: android.graphics.Bitmap?,
-    val launch: Intent?
+    val launch: Intent?,
+    val appArtwork: android.graphics.drawable.Drawable? = null,
+    val statusText: String? = null,
+    val buttonText: String? = null
 )
 
 /**
@@ -45,6 +50,9 @@ class SpotlightController(
     private val status: TextView,
     private val progress: ProgressBar,
     private val button: TextView,
+    private val onLaunch: (Intent) -> Unit,
+    private val onReturnToDock: () -> Unit,
+    private val onNavigateUp: () -> Unit,
     /** 0 while the card is the clock, 1 when it is the widget; driven by the morph. */
     private val onMorphProgress: (Float) -> Unit
 ) {
@@ -60,20 +68,70 @@ class SpotlightController(
     /** Latest spotlight shown, so a repeat hover on the same app does not re-animate. */
     private var boundKey: String? = null
     private var boundArtwork: android.graphics.Bitmap? = null
+    private var launchIntent: Intent? = null
+    val hasActionFocus: Boolean get() = badge.hasFocus() || button.hasFocus()
+
+    /** Up from the selected app enters the closest action after the glass has formed. */
+    fun focusAction(): Boolean = button.isFocusable && button.requestFocus()
+
+    private fun updateActionAvailability() {
+        val available = expanded && morphProgress >= .98f && launchIntent != null
+        listOf(badge, button).forEach {
+            it.isFocusable = available
+            it.isClickable = available
+        }
+    }
 
     init {
         artFrame.outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
         artFrame.clipToOutline = true
+        (badge.parent as? ViewGroup)?.clipChildren = false
+        spotlightContent.clipChildren = false
+        val density = card.resources.displayMetrics.density
+        listOf(badge, button).forEach { action ->
+            action.isFocusable = false
+            action.isClickable = false
+            action.defaultFocusHighlightEnabled = false
+            val highlight = AppFocusDrawable((if (action === badge) 16f else 22f) * density,
+                .9f * density, emphasis = 1.5f).apply { alpha = 0 }
+            action.foreground = highlight
+            action.setOnFocusChangeListener { _, focused ->
+                highlight.alpha = if (focused) 242 else 0
+                action.animate().scaleX(if (focused) 1.04f else 1f)
+                    .scaleY(if (focused) 1.04f else 1f).setDuration(120L).start()
+            }
+            action.setOnClickListener { launchIntent?.let(onLaunch) }
+            action.setOnKeyListener { _, key, event ->
+                if (event.action != KeyEvent.ACTION_DOWN) false
+                else when (key) {
+                    KeyEvent.KEYCODE_DPAD_UP -> {
+                        if (action === button) badge.requestFocus() else onNavigateUp()
+                        true
+                    }
+                    KeyEvent.KEYCODE_DPAD_DOWN -> {
+                        if (action === badge) button.requestFocus() else onReturnToDock()
+                        true
+                    }
+                    KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> true
+                    else -> false
+                }
+            }
+        }
+        updateActionAvailability()
     }
 
     /** Null collapses the card back to the clock. */
     fun show(spotlight: Spotlight?) {
         if (spotlight == null) {
             boundKey = null
+            launchIntent = null
+            updateActionAvailability()
             if (expanded) { liquidClock = !inputHandoff; morph(toExpanded = false) }
             return
         }
-        val key = "${spotlight.show}|${spotlight.minutesLeft}|${spotlight.continueWatching}"
+        launchIntent = spotlight.launch
+        updateActionAvailability()
+        val key = "${spotlight.show}|${spotlight.minutesLeft}|${spotlight.continueWatching}|${spotlight.statusText}|${spotlight.buttonText}"
         if (key != boundKey || spotlight.artwork !== boundArtwork) {
             boundKey = key
             boundArtwork = spotlight.artwork
@@ -83,7 +141,8 @@ class SpotlightController(
     }
 
     fun showFromInputs(spotlight: Spotlight) {
-        boundKey = "${spotlight.show}|${spotlight.minutesLeft}|${spotlight.continueWatching}"
+        launchIntent = spotlight.launch
+        boundKey = "${spotlight.show}|${spotlight.minutesLeft}|${spotlight.continueWatching}|${spotlight.statusText}|${spotlight.buttonText}"
         boundArtwork = spotlight.artwork
         bind(spotlight)
         animator?.cancel(); animator = null
@@ -114,11 +173,12 @@ class SpotlightController(
         } else {
             subtitle.visibility = View.GONE
         }
-        status.text = if (spotlight.minutesLeft != null) {
+        status.text = spotlight.statusText ?: if (spotlight.minutesLeft != null) {
             card.context.getString(R.string.spotlight_minutes_left, spotlight.minutesLeft)
         } else {
-            card.context.getString(R.string.spotlight_now_available)
+            card.context.getString(if (spotlight.continueWatching) R.string.spotlight_resume_in_app else R.string.spotlight_now_available)
         }
+        button.text = spotlight.buttonText ?: card.context.getString(R.string.spotlight_watch_now)
 
         val fraction = spotlight.progress
         if (fraction != null) {
@@ -128,12 +188,14 @@ class SpotlightController(
             progress.visibility = View.GONE
         }
 
-        art.setImageBitmap(spotlight.artwork)
+        if (spotlight.artwork != null) art.setImageBitmap(spotlight.artwork)
+        else art.setImageDrawable(spotlight.appArtwork)
         equalisePillWidths()
     }
 
     private fun morph(toExpanded: Boolean) {
         expanded = toExpanded
+        updateActionAvailability()
         animator?.cancel()
         val target = if (toExpanded) 1f else 0f
         val start = morphProgress
@@ -167,6 +229,7 @@ class SpotlightController(
 
     private fun applyMorph(progress: Float) {
         morphProgress = progress
+        updateActionAvailability()
         // Gather the digits first; the panel starts growing only once pools have joined.
         val size = if (inputHandoff || liquidClock) 1f else smoothStep(progress, 0.30f, 1f)
         val width = lerp(compactWidth, expandedWidth, size)
@@ -193,8 +256,21 @@ class SpotlightController(
         onMorphProgress(progress)
     }
 
+    /** Leave no morph running behind another app or across a permission dialog. */
+    fun stop() {
+        animator?.cancel(); animator = null
+        expanded = false; inputHandoff = false; liquidClock = false
+        boundKey = null; boundArtwork = null; launchIntent = null
+        listOf(badge, button).forEach { it.animate().cancel() }
+        applyMorph(0f)
+        art.setImageDrawable(null)
+        spotlightContent.visibility = View.INVISIBLE
+        spotlightContent.setLayerType(View.LAYER_TYPE_NONE, null)
+    }
+
     fun dispose() {
         animator?.cancel()
+        listOf(badge, button).forEach { it.animate().cancel() }
         spotlightContent.setLayerType(View.LAYER_TYPE_NONE, null)
     }
 

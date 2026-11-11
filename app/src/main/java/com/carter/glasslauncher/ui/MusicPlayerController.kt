@@ -16,10 +16,14 @@ import android.view.animation.LinearInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.TextView
+import androidx.core.view.doOnLayout
 import com.carter.glasslauncher.gl.GlassRenderer
 import com.carter.glasslauncher.gl.MusicPlayerFrame
 import com.carter.glasslauncher.gl.PlayerTween
 import com.carter.glasslauncher.ui.view.SegmentedNav
+import com.carter.glasslauncher.ui.view.AppFocusDrawable
+import com.carter.glasslauncher.ui.view.GlassInkSymbol
+import com.carter.glasslauncher.util.GlassInk
 import kotlin.math.abs
 
 /** The existing music island expands after receiving the clock's liquid reservoir. */
@@ -35,7 +39,8 @@ class MusicPlayerController(
     private val prepareClock: () -> Unit,
     private val clockReady: () -> Boolean,
     private val onActiveChanged: (Boolean) -> Unit,
-    private val focusDock: () -> Unit
+    private val focusDock: () -> Unit,
+    private val backdropLuminance: (View) -> Float = { 0f }
 ) {
     private val context = root.context
     private val density = root.resources.displayMetrics.density
@@ -109,6 +114,7 @@ class MusicPlayerController(
     fun bind(state: MusicPlaybackObserver.Playing?) {
         current = state
         if (state == null) { if (isActive) close(); return }
+        val focusedControl = controls.indexOfFirst { it.hasFocus() }
         // Only touch views that changed: re-setting identical text still forces a
         // window relayout, which re-showed a stale glass frame as the player opened.
         val newTitle = state.title.ifBlank { "Music" }
@@ -133,6 +139,12 @@ class MusicPlayerController(
             it.isFocusable = focusable
             it.isFocusableInTouchMode = focusable
         }
+        // Session capabilities can change while a button is focused. Keep the
+        // remote inside the player and move to the nearest available control.
+        if (isActive && progress >= .999f && focusedControl >= 0 && !controls[focusedControl].isEnabled) {
+            controls.indices.filter { controls[it].isEnabled }
+                .minByOrNull { abs(it - focusedControl) }?.let { controls[it].requestFocus() }
+        }
         close.contentDescription = "Close music player"
         panel.contentDescription = "Music player: ${state.title}, ${state.artist}"
     }
@@ -152,6 +164,8 @@ class MusicPlayerController(
                     stop(); return
                 }
                 measure()
+                // Cache the static artwork/labels while their parent fades and moves.
+                panel.setLayerType(View.LAYER_TYPE_HARDWARE, null)
                 panel.visibility = View.VISIBLE
                 animateTo(1f)
             }
@@ -186,17 +200,49 @@ class MusicPlayerController(
         place(toggle, 56f, 56f, w / 2f - 28f, 66f)
         place(next, 48f, 48f, w / 2f + 36f, 70f)
         place(close, 28f, 28f, w - 38f, 10f)
+        val buttonRects=FloatArray(16)
+        controls.forEachIndexed { i,button ->
+            val lp=button.layoutParams as FrameLayout.LayoutParams
+            val at=i*4
+            buttonRects[at]=x.toInt()+lp.leftMargin.toFloat()
+            buttonRects[at+1]=playerTop.toInt()+lp.topMargin.toFloat()
+            buttonRects[at+2]=buttonRects[at]+lp.width
+            buttonRects[at+3]=buttonRects[at+1]+lp.height
+        }
+        geometry=geometry.copy(controlRects=buttonRects)
         // The art fills what is left below the controls, as large a square as fits.
         val artSize = minOf(width - dp(2 * ART_INSET), height - dp(CONTROLS_HEIGHT + ART_INSET))
         art.layoutParams = FrameLayout.LayoutParams(artSize, artSize).apply {
             leftMargin = (width - artSize) / 2; topMargin = dp(CONTROLS_HEIGHT)
         }
+        panel.doOnLayout { refreshBackdropTone() }
+    }
+
+    fun refreshBackdropTone() {
+        if (!isActive || panel.width == 0) return
+        controls.forEach { it.setBackdropLuminance(backdropLuminance(it)) }
+        fun ink(view: TextView, darkColor: Int, lightColor: Int) {
+            val dark = GlassInk.useDark(backdropLuminance(view), view.currentTextColor == darkColor)
+            val color = if (dark) darkColor else lightColor
+            if (view.currentTextColor == color) return
+            view.setTextColor(color)
+            view.setShadowLayer(dp(1.5f).toFloat(), 0f, dp(.5f).toFloat(),
+                if (dark) 0x33FFFFFF else 0xAA000000.toInt())
+        }
+        ink(title, GlassInk.DARK_PRIMARY, Color.WHITE)
+        ink(artist, GlassInk.DARK_SECONDARY, 0xDDE6EAF0.toInt())
     }
 
     fun close(): Boolean {
         if (!isActive) return false
         generation++; opening = false
-        if (progress <= 0f) { finishClose(); return true }
+        if (progress <= 0f) {
+            // The first animator frame is still zero. Closing here must cancel that
+            // animator too, or it can reopen ghost glass after the player has closed.
+            animator?.cancel(); animator = null
+            endTween()
+            finishClose(); return true
+        }
         animateTo(0f)
         return true
     }
@@ -210,19 +256,29 @@ class MusicPlayerController(
             return
         }
         val length = ((if (end > progress) 950L else 850L) * abs(end - progress)).toLong().coerceAtLeast(180L)
-        // The glass runs on its own clock at every vsync; this animator only drives the
-        // view fades, so a late UI frame no longer drops a glass frame.
-        renderer.playerTween = PlayerTween(progress, end, System.nanoTime(), length * 1_000_000L)
-        surface.renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
+        // Publish the new geometry before the render thread can read the tween.
+        apply(progress)
+        val durationScale = android.provider.Settings.Global.getFloat(context.contentResolver,
+            android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+        val tween = PlayerTween(progress, end, System.nanoTime(),
+            (length * durationScale * 1_000_000L).toLong())
+        renderer.playerTween = tween
+        // One UI sample drives both native views and glass. A second, continuous GL
+        // clock can get ahead under load and flash the wrong side of the pill/card join.
+        surface.renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
+        val ticket = generation
         animator = ValueAnimator.ofFloat(progress, end).apply {
             duration = length
             interpolator = LinearInterpolator()
-            addUpdateListener { apply(it.animatedValue as Float) }
+            addUpdateListener {
+                if (ticket == generation && isActive) apply(it.animatedValue as Float)
+            }
             addListener(object : AnimatorListenerAdapter() {
                 private var cancelled = false
                 override fun onAnimationCancel(animation: Animator) { cancelled = true }
                 override fun onAnimationEnd(animation: Animator) {
-                    if (cancelled) return
+                    if (cancelled || ticket != generation) return
+                    apply(end)
                     endTween()
                     if (end == 0f) finishClose() else finishOpen()
                 }
@@ -238,7 +294,6 @@ class MusicPlayerController(
 
     private fun apply(t: Float) {
         progress = t
-        renderer.musicPlayer = geometry.copy(progress = t)
         // Content arrives as the pill merges into the card, not after it settles.
         val reveal = smooth(.60f, .82f, t)
         panel.alpha = reveal
@@ -249,6 +304,8 @@ class MusicPlayerController(
         dot.isFocusable = t <= 0f
         dot.isClickable = t <= 0f
         clock.alpha = 1f - smooth(0f, .12f, t)
+        // Publish only after every native view has received this same animation pose.
+        renderer.musicPlayer = geometry.copy(progress = t)
         surface.requestRender()
     }
 
@@ -259,11 +316,12 @@ class MusicPlayerController(
         val target = if (toggle.isEnabled) toggle else close
         // A plain focus request: requestFocusFromTouch() flips the window into touch
         // mode, and that relayout dropped the glass surface for a frame (a pill flash).
-        val focused = target.requestFocus() || target.requestFocusFromTouch()
+        val focused = target.requestFocus()
         android.util.Log.i("MusicPlayer", "Expanded, control focus=$focused")
     }
     private fun finishClose() {
         panel.visibility = View.GONE
+        panel.setLayerType(View.LAYER_TYPE_NONE, null)
         nav.alpha = 1f; dot.alpha = 1f; dot.isClickable = true; clock.alpha = 1f
         progress = 0f; isActive = false
         renderer.musicPlayer = geometry.copy(progress = 0f)
@@ -276,7 +334,8 @@ class MusicPlayerController(
         endTween()
         val wasActive = isActive
         progress = 0f; isActive = false; opening = false
-        panel.visibility = View.GONE; nav.alpha = 1f; dot.alpha = 1f; dot.isClickable = true; clock.alpha = 1f
+        panel.visibility = View.GONE; panel.setLayerType(View.LAYER_TYPE_NONE, null)
+        nav.alpha = 1f; dot.alpha = 1f; dot.isClickable = true; clock.alpha = 1f
         renderer.musicPlayer = MusicPlayerFrame()
         if (wasActive) onActiveChanged(false)
         surface.requestRender()
@@ -295,28 +354,45 @@ class MusicPlayerController(
 }
 
 /** Native vector controls with clear remote focus; icons remain sharp above the glass. */
-private class PlayerButton(context: Context, private val kind: String) : View(context) {
+private class PlayerButton(context: Context, private val kind: String) : View(context), GlassInkSymbol {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val path = Path()
+    private var focusLight: AppFocusDrawable? = null
+    private var darkInk = false
+    override fun setBackdropLuminance(luminance: Float) {
+        val dark = GlassInk.useDark(luminance, darkInk)
+        if (dark == darkInk) return
+        darkInk = dark
+        focusLight?.lightGlass = dark
+        invalidate()
+    }
     var paused = false
         set(value) { field = value; invalidate() }
     init {
         isClickable = true; isFocusable = true; isFocusableInTouchMode = true
+        defaultFocusHighlightEnabled=false
         contentDescription = when (kind) { "previous" -> "Previous track"; "next" -> "Next track"; "close" -> "Close music player"; else -> "Pause" }
     }
-    override fun onFocusChanged(gain: Boolean, direction: Int, old: Rect?) { super.onFocusChanged(gain, direction, old); invalidate() }
+    override fun onSizeChanged(w:Int,h:Int,oldw:Int,oldh:Int) {
+        super.onSizeChanged(w,h,oldw,oldh)
+        focusLight=AppFocusDrawable(minOf(w,h)*.5f,resources.displayMetrics.density*.8f,1.4f,drawOutline=false).apply {
+            lightGlass=darkInk
+            alpha=if(hasFocus())255 else 0
+        }
+        foreground=focusLight
+    }
+    override fun onFocusChanged(gain: Boolean, direction: Int, old: Rect?) {
+        super.onFocusChanged(gain,direction,old)
+        focusLight?.alpha=if(gain)255 else 0
+        invalidate()
+    }
     override fun onDraw(canvas: Canvas) {
         val w = width.toFloat(); val h = height.toFloat()
-        // Unbacked glyphs: no dark fill in resting, pressed or focused states.
-        if (hasFocus()) {
-            paint.style = Paint.Style.STROKE
-            paint.strokeWidth = resources.displayMetrics.density * .75f
-            paint.color = 0x70FFFFFF
-            canvas.drawRoundRect(2f, 2f, w - 2f, h - 2f, minOf(w,h) * .42f, minOf(w,h) * .42f, paint)
-        }
+        // The GL layer supplies the circular lens; this layer keeps glyphs sharp.
         canvas.save(); canvas.translate(w * .5f, h * .5f)
         val s = minOf(w, h) * .28f
-        paint.color = Color.WHITE; paint.style = Paint.Style.FILL
+        paint.color = if (darkInk) GlassInk.DARK_PRIMARY else Color.WHITE
+        paint.style = Paint.Style.FILL
         if (kind == "close") {
             val half = minOf(w, h) * .22f
             paint.style = Paint.Style.STROKE

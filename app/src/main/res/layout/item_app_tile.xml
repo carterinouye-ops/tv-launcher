@@ -55,14 +55,6 @@
             android:visibility="gone"
             android:importantForAccessibility="no" />
 
-        <!-- Stroke-only overlay so the lit brand rim sits above a full-bleed banner
-             instead of being painted over by it. -->
-        <View
-            android:id="@+id/tile_border"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:importantForAccessibility="no" />
-
         <LinearLayout
             android:id="@+id/tile_fallback"
             android:layout_width="match_parent"
@@ -89,5 +81,14 @@
                 android:gravity="center"
                 android:maxLines="1" />
         </LinearLayout>
+        <!-- Focus lighting belongs to the app face and scales with its artwork. -->
+        <View
+            android:id="@+id/tile_border"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:alpha="0"
+            android:focusable="false"
+            android:clickable="false"
+            android:importantForAccessibility="no" />
     </FrameLayout>
 </FrameLayout>

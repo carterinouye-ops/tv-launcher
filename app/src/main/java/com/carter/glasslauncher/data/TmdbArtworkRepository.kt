@@ -35,7 +35,7 @@ private data class CachedMatch(val match: TmdbMatch?, val expiresAt: Long)
 class TmdbArtworkRepository(context: Context) {
 
     private val cacheDir = File(context.applicationContext.filesDir, "tmdb").apply { mkdirs() }
-    private val missing = mutableSetOf<String>()
+    private val missing = android.util.LruCache<String, Long>(128)
     private val lock = Mutex()
     private val matches = android.util.LruCache<String, CachedMatch>(128)
 
@@ -70,20 +70,24 @@ class TmdbArtworkRepository(context: Context) {
 
         return lock.withLock {
             cached(key)?.let { return@withLock it }
-            if (missing.contains(key)) return@withLock null
+            val now = android.os.SystemClock.elapsedRealtime()
+            missing.get(key)?.let { until ->
+                if (now < until) return@withLock null
+                missing.remove(key)
+            }
 
             val path = withContext(Dispatchers.IO) {
                 runCatching { lookupImagePath(title, wide) }.getOrNull()
             }
             if (path == null) {
-                missing.add(key)
+                missing.put(key, android.os.SystemClock.elapsedRealtime() + 30_000L)
                 return@withLock null
             }
             val base = if (wide) BACKDROP_BASE else IMAGE_BASE
             val file = withContext(Dispatchers.IO) {
                 runCatching { download("$base$path", fileFor(key)) }.getOrNull()
             }
-            if (file == null) missing.add(key)
+            if (file == null) missing.put(key, android.os.SystemClock.elapsedRealtime() + 30_000L)
             file
         }
     }
@@ -170,12 +174,13 @@ class TmdbArtworkRepository(context: Context) {
     private fun download(url: String, target: File): File? {
         URL(url).openHttpConnection().use { conn ->
             if (conn.responseCode !in 200..299) return null
-            val tmp = File(target.absolutePath + ".part")
-            conn.inputStream.use { input -> tmp.outputStream().use { input.copyTo(it) } }
-            if (!tmp.renameTo(target)) {
-                tmp.delete()
-                return null
-            }
+            // Multiple visible cards can resolve to the same image. Each writer
+            // needs its own staging file so only a complete image reaches readers.
+            val tmp = File.createTempFile("art-", ".part", target.parentFile)
+            try {
+                conn.inputStream.use { input -> tmp.outputStream().use { input.copyTo(it) } }
+                if (!tmp.renameTo(target)) return null
+            } finally { tmp.delete() }
         }
         return target.takeIf { it.exists() && it.length() > 0 }
     }

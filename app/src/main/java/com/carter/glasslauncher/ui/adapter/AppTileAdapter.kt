@@ -17,12 +17,12 @@ import com.carter.glasslauncher.data.AppArtLoader
 import com.carter.glasslauncher.data.AppInfo
 import com.carter.glasslauncher.data.Brand
 import com.carter.glasslauncher.data.BrandCatalog
+import com.carter.glasslauncher.ui.view.AppFocusDrawable
 import com.carter.glasslauncher.ui.FocusScaleHelper
 import com.carter.glasslauncher.ui.RowMetrics
 import com.carter.glasslauncher.util.PaletteUtils
-import com.carter.glasslauncher.util.SoftGlowBitmap
-import com.carter.glasslauncher.util.blendColor
 import com.carter.glasslauncher.util.withAlpha
+import com.carter.glasslauncher.util.applyTileLiftShadow
 import com.carter.glasslauncher.util.dp
 import com.carter.glasslauncher.util.toBitmapOrNull
 import kotlinx.coroutines.CoroutineScope
@@ -47,9 +47,22 @@ class AppTileAdapter(
     private val items = mutableListOf<AppInfo>()
 
     fun submit(newItems: List<AppInfo>) {
+        // Returning from a service usually has the identical app list. Keep bound
+        // views, focus and GPU artwork instead of notifying/rebinding the whole dock.
+        if(items.size==newItems.size && items.indices.all { i ->
+            val old=items[i];val next=newItems[i]
+            old.id==next.id && old.packageName==next.packageName && old.activityName==next.activityName &&
+                old.label==next.label && old.isSpecial==next.isSpecial &&
+                (old.launchIntent?.filterEquals(next.launchIntent) ?: (next.launchIntent==null))
+        })return
         items.clear()
         items.addAll(newItems)
         notifyDataSetChanged()
+    }
+
+    /** A package update can change artwork without changing its label or activity. */
+    fun refreshArtwork(packageName: String) {
+        items.forEachIndexed { index, app -> if (app.packageName == packageName) notifyItemChanged(index) }
     }
 
     fun indexOf(id: String): Int = items.indexOfFirst { it.id == id }
@@ -114,11 +127,12 @@ class AppTileAdapter(
         private var boundApp: AppInfo? = null
 
         init {
-            // The tile's rounded outline casts a quiet shadow underneath its lifted face.
-            root.outlineAmbientShadowColor = 0x50000000
-            root.outlineSpotShadowColor = 0x70000000
+            // Keep a soft ambient shadow under every app, independently of focus.
+            root.applyTileLiftShadow()
             glow.visibility = View.GONE
-            border.visibility = View.GONE
+            border.background = AppFocusDrawable(root.dp(TILE_CORNER_DP), root.dp(0.65f))
+            border.visibility = View.VISIBLE
+            border.alpha = 0f
         }
 
         fun cancelPendingArtLoad() {
@@ -140,8 +154,8 @@ class AppTileAdapter(
             // Holders get recycled mid-focus; without this the previous tile's glow, rim
             // and scale would carry over onto the app now bound here.
             FocusScaleHelper.resetVisuals(target = root, glow = glow, border = border)
-
-            glow.setImageBitmap(SoftGlowBitmap.get())
+            updateFocusSurface(root.hasFocus(), animate = false)
+            root.contentDescription = app.label
 
             // The Xbox tile is synthetic: no package, so no banner to load. It gets Xbox
             // chrome and the drawn mark directly, skipping the art pipeline entirely.
@@ -159,6 +173,7 @@ class AppTileAdapter(
             val cachedArt = AppArtLoader.cached(app.id)
             if (cachedArt != null) {
                 applyArt(app, cachedArt)
+                if (brand == null) artJob = scope.launch { maybeExtractAccent(app, cachedArt) }
             } else {
                 showPlaceholder(app)
                 artJob = scope.launch {
@@ -197,6 +212,7 @@ class AppTileAdapter(
                 FocusScaleHelper.attach(
                     target = root,
                     onFocusChanged = { hasFocus ->
+                        updateFocusSurface(hasFocus)
                         if (hasFocus) {
                             onFocused(boundApp)
                         } else {
@@ -223,7 +239,22 @@ class AppTileAdapter(
                 .scaleX(scale).scaleY(scale)
                 .alpha(if (pickedUp) PICKED_UP_ALPHA else 1f)
                 .setDuration(FocusScaleHelper.DURATION_MS)
+                .setInterpolator(FocusScaleHelper.interpolator(true))
                 .start()
+        }
+
+        /** Light the app's own face; there is no separate frame around its artwork. */
+        private fun updateFocusSurface(focused: Boolean, animate: Boolean = true) {
+            border.animate().cancel()
+            if (animate) {
+                border.animate()
+                    .alpha(if (focused) 1f else 0f)
+                    .setDuration(FocusScaleHelper.duration(focused))
+                    .setInterpolator(FocusScaleHelper.interpolator(focused))
+                    .start()
+            } else {
+                border.alpha = if (focused) 1f else 0f
+            }
         }
 
         /** A bundled mark (rather than an app banner) centred on the tile's own plate. */
@@ -252,19 +283,13 @@ class AppTileAdapter(
             root.outlineProvider = ViewOutlineProvider.BACKGROUND
             root.clipToOutline = true
 
-            border.background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = radius
-                setColor(android.graphics.Color.TRANSPARENT)
-                setStroke(root.dp(FOCUS_STROKE_DP).toInt(), accent)
-            }
             glow.setColorFilter(accent, PorterDuff.Mode.SRC_IN)
             sheen.visibility = View.GONE
         }
 
         /**
          * Branded chrome: glossy vertical gradient in the brand's colours, a white sheen
-         * over the top 40%, a lit rim and a strong outer glow. The tile itself is filled
+         * over the top 40%. The neutral focus edge is shared across brands. The tile is filled
          * with the app's own TV banner, which for these apps already is the brand mark on
          * brand colour.
          */
@@ -288,18 +313,11 @@ class AppTileAdapter(
                 cornerRadii = floatArrayOf(radius, radius, radius, radius, 0f, 0f, 0f, 0f)
             }
 
-            border.background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = radius
-                setColor(android.graphics.Color.TRANSPARENT)
-                setStroke(root.dp(FOCUS_STROKE_DP).toInt(), brand.borderTint)
-            }
-
             glow.setColorFilter(brand.glow, PorterDuff.Mode.SRC_IN)
         }
 
         /**
-         * Width comes from RowMetrics so four tiles exactly span the content width; the
+         * Width comes from RowMetrics so five tiles exactly span the content width; the
          * glow and rim track the tile so the focus treatment stays aligned with it.
          */
         private fun applyMetrics() {
@@ -323,14 +341,6 @@ class AppTileAdapter(
                 intArrayOf(top, bottom)
             ).apply { cornerRadius = root.dp(TILE_CORNER_DP) }
 
-            // Lit brand-coloured rim, drawn above the artwork. The reference reads as a
-            // backlit panel, and that comes from this bright edge more than from the fill.
-            border.background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = root.dp(TILE_CORNER_DP)
-                setColor(android.graphics.Color.TRANSPARENT)
-                setStroke(root.dp(FOCUS_STROKE_DP).toInt(), blendColor(accent, 0.55f, towardWhite = true))
-            }
             root.outlineProvider = ViewOutlineProvider.BACKGROUND
             root.clipToOutline = true
             glow.setColorFilter(accent, PorterDuff.Mode.SRC_IN)
@@ -402,13 +412,12 @@ class AppTileAdapter(
     }
 
     companion object {
-        private const val TILE_CORNER_DP = 28f
+        private const val TILE_CORNER_DP = 16f
         private const val SHEEN_TOP = 0x2EFFFFFF
         private const val SHEEN_BOTTOM = 0x00FFFFFF
-        private const val FOCUS_STROKE_DP = 2f
         private const val BANNER_WIDTH_FRACTION = 0.80f
 
-        private const val PICKED_UP_SCALE = 1.17f
+        private const val PICKED_UP_SCALE = 1.27f
         private const val PICKED_UP_ALPHA = 0.85f
 
         /** Padding around a bundled mark, as a fraction of tile height. */

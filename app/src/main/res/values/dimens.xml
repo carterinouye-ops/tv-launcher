@@ -21,8 +21,8 @@
     <dimen name="row_keyline">@dimen/screen_side_margin</dimen>
 
     <!-- Gap between tiles; each item carries half of it on either side. -->
-    <dimen name="row_gap">14dp</dimen>
-    <dimen name="tile_gap_half">7dp</dimen>
+    <dimen name="row_gap">20dp</dimen>
+    <dimen name="tile_gap_half">10dp</dimen>
     <dimen name="cw_gap_half">14dp</dimen>
 
     <!-- Fallback sizes only; RowMetrics overrides these at bind time. -->
@@ -48,9 +48,9 @@
     <dimen name="label_gap">16dp</dimen>
 
     <!-- Dock: one frosted strip holding the tiles, 5 across. -->
-    <dimen name="dock_height">108dp</dimen>
-    <dimen name="dock_padding">14dp</dimen>
-    <dimen name="dock_corner">30dp</dimen>
+    <dimen name="dock_height">120dp</dimen>
+    <dimen name="dock_padding">19dp</dimen>
+    <dimen name="dock_corner">28dp</dimen>
 
     <dimen name="hero_corner">28dp</dimen>
     <dimen name="pill_corner">22dp</dimen>

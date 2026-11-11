@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -41,7 +42,7 @@ class InstalledAppsRepository(private val context: Context) {
      * all run in parallel on the IO dispatcher. Resolving labels serially meant ~2s of
      * cross-package resource reads before the row could be shown.
      */
-    suspend fun loadApps(): List<AppInfo> = coroutineScope {
+    suspend fun loadApps(): List<AppInfo> = withContext(Dispatchers.IO) {
         val merged = LinkedHashMap<String, AppInfo>() // keyed by packageName
 
         val leanback = async { queryLaunchable(Intent.CATEGORY_LEANBACK_LAUNCHER) }

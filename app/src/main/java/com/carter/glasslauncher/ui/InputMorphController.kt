@@ -17,9 +17,15 @@ import android.view.View
 import android.view.animation.LinearInterpolator
 import android.widget.FrameLayout
 import android.widget.TextView
+import androidx.core.view.doOnLayout
 import com.carter.glasslauncher.data.HdmiInputs
 import com.carter.glasslauncher.ui.view.HdmiDeviceIcon
 import com.carter.glasslauncher.ui.view.SegmentedNav
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** The clock becomes three HDMI droplets; native icons and focus follow their glass silhouettes. */
 class InputMorphController(
@@ -27,9 +33,13 @@ class InputMorphController(
     private val nav: SegmentedNav,
     private val clock: View,
     private val dock: View,
+    private val scope: CoroutineScope,
     private val onProgress: (Float) -> Unit,
     private val onChoose: (HdmiInputs.Input) -> Unit,
-    private val onExitToDock: () -> Unit
+    private val onExitToDock: () -> Unit,
+    private val focusNavigation: (Int) -> Unit = { nav.focusSegment(it) },
+    private val focusedNavigation: () -> Int = { nav.focusedSegment() },
+    private val backdropLuminance: (View) -> Float = { 0f }
 ) {
     private val context = root.context
     private val handler = Handler(Looper.getMainLooper())
@@ -49,6 +59,9 @@ class InputMorphController(
     var isOpen = false
         private set
     private var observing = false
+    private var refreshJob: Job? = null
+    private var refreshPending = false
+    private var choicesRequested = false
     private val refresh = object : Runnable {
         override fun run() {
             updateInputs()
@@ -76,7 +89,6 @@ class InputMorphController(
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
                     setColor(0x00FFFFFF)
-                    setStroke(dp(1f).toInt().coerceAtLeast(1), 0x00FFFFFF)
                 }
             }
             val icon = HdmiDeviceIcon(context)
@@ -95,8 +107,7 @@ class InputMorphController(
             })
             target.onFocusChangeListener = View.OnFocusChangeListener { _, focused ->
                 (target.background as GradientDrawable).apply {
-                    setColor(if (focused) 0x16FFFFFF else 0x00FFFFFF)
-                    setStroke(dp(1f).toInt().coerceAtLeast(1), if (focused) 0xCCFFFFFF.toInt() else 0x00FFFFFF)
+                    setColor(focusTint(icon, focused))
                 }
                 icon.alpha = if (focused) 1f else 0.76f
                 label.alpha = if (focused) 1f else 0.76f
@@ -108,7 +119,8 @@ class InputMorphController(
                     KeyEvent.KEYCODE_DPAD_RIGHT -> { cells[(index + 1) % 3].target.requestFocus(); true }
                     KeyEvent.KEYCODE_DPAD_DOWN -> { close(toDock = true); true }
                     KeyEvent.KEYCODE_DPAD_UP -> {
-                        nav.focusSegment(1)
+                        choicesRequested = false
+                        focusNavigation(1)
                         cells.forEach { it.target.isFocusable = false }
                         true
                     }
@@ -135,6 +147,9 @@ class InputMorphController(
             observing = false
         }
         handler.removeCallbacks(refresh)
+        refreshJob?.cancel(); refreshJob = null
+        refreshPending = false
+        choicesRequested = false
         val old = animator; animator = null; old?.cancel()
         isOpen = false
         nav.setSelected(0)
@@ -164,6 +179,7 @@ class InputMorphController(
             topMargin = overlayTop
         }
         overlay.visibility = View.VISIBLE
+        overlay.doOnLayout { refreshBackdropTone() }
         cells.forEach { it.target.isFocusable = false }
         handler.removeCallbacks(refresh); handler.postDelayed(refresh, 2000)
         animateTo(1f)
@@ -171,6 +187,22 @@ class InputMorphController(
 
     fun enterChoices() {
         open()
+        choicesRequested = true
+        focusChoices()
+    }
+
+    fun refreshBackdropTone() {
+        if (!isOpen) return
+        cells.forEach { cell ->
+            if (cell.icon.width > 0) cell.icon.setBackdropLuminance(backdropLuminance(cell.icon))
+            (cell.target.background as GradientDrawable).setColor(focusTint(cell.icon, cell.target.hasFocus()))
+        }
+    }
+
+    private fun focusTint(icon: HdmiDeviceIcon, focused: Boolean): Int =
+        if (!focused) Color.TRANSPARENT else if (icon.usesDarkInk) 0x18000000 else 0x30FFFFFF
+
+    private fun focusChoices() {
         cells.forEach { it.target.isFocusable = it.target.isEnabled }
         (cells.getOrNull(1)?.takeIf { it.target.isEnabled } ?: cells.firstOrNull { it.target.isEnabled })
             ?.target?.requestFocus()
@@ -178,6 +210,7 @@ class InputMorphController(
 
     fun close(toDock: Boolean = false, restoreNavFocus: Boolean = true) {
         if (!isOpen) return
+        choicesRequested = false
         if (toDock) {
             cells.forEach { it.target.isFocusable = false }
             onExitToDock()
@@ -188,12 +221,13 @@ class InputMorphController(
         cells.forEach { it.target.isFocusable = false }
         animateTo(0f) {
             overlay.visibility = View.GONE
-            if (!toDock && restoreNavFocus && nav.focusedSegment() != 2) { nav.setSelected(0); nav.focusSelected() }
+            if (!toDock && restoreNavFocus && focusedNavigation() != 2) { nav.setSelected(0); focusNavigation(0) }
         }
     }
 
     /** Keep the existing liquid visible while a streaming app's data is resolved. */
     fun holdForSpotlight() {
+        choicesRequested = false
         if (progress <= 0f) return
         isOpen = true
         cells.forEach { it.target.isFocusable = false }
@@ -201,6 +235,7 @@ class InputMorphController(
     }
 
     fun beginWidgetHandoff() {
+        choicesRequested = false
         val old = animator; animator = null; old?.cancel()
         isOpen = false
         handler.removeCallbacks(refresh)
@@ -221,8 +256,23 @@ class InputMorphController(
     }
 
     private fun updateInputs() {
-        val updated = HdmiInputs.list(context)
+        if (!observing) return
+        refreshPending = true
+        if (refreshJob?.isActive == true) return
+        refreshJob = scope.launch {
+            // Binder and label-provider reads can block. Coalesce callbacks while one
+            // read is running, and only touch views after returning to the main thread.
+            do {
+                refreshPending = false
+                val updated = withContext(Dispatchers.IO) { HdmiInputs.list(context) }
+                if (observing) applyInputs(updated)
+            } while (refreshPending && observing)
+        }
+    }
+
+    private fun applyInputs(updated: List<HdmiInputs.Input>) {
         if (updated == inputs) return
+        val hadFocus = cells.any { it.target.hasFocus() }
         inputs = updated
         cells.forEachIndexed { index, cell ->
             val input = inputs.getOrNull(index)
@@ -231,8 +281,12 @@ class InputMorphController(
             cell.target.contentDescription = input?.let { "${it.name}, HDMI ${it.port}" }
                 ?: "HDMI ${index + 1}, unavailable"
             cell.target.isEnabled = input != null
-            cell.target.isFocusable = cell.target.isFocusable && isOpen && input != null
+            cell.target.isFocusable = choicesRequested && isOpen && input != null
         }
+        // An early Down press may arrive before the first asynchronous list. Fulfil it
+        // when inputs arrive, but never steal focus back after the user has left them.
+        if (choicesRequested && isOpen && !cells.any { it.target.hasFocus() } &&
+            (hadFocus || focusedNavigation() == 1)) focusChoices()
     }
 
     private fun animateTo(target: Float, finished: () -> Unit = {}) {

@@ -1,111 +1,68 @@
 package com.carter.glasslauncher.gl
 
-import kotlin.math.PI
-import kotlin.math.sin
-
-/** Immutable path shared by UI highlights and the independently paced GL surface. */
+/**
+ * Immutable path shared by UI highlights and the independently paced GL surface.
+ *
+ * The Home selector glides to the pill's trailing wall and melts into it like water
+ * (thinning against the wall while spreading along it, its highlight dissolving).
+ * The glass then gathers a lens at the end cap and pulls the Home bead out with the
+ * same spring physics as the paused-music ball, mirrored: the pill end holds on
+ * through a fat neck, thins under the tension, lets go, and recoils. The bead rests
+ * [PausedMusicMotion.GAP_DP] from the pill, the same as the music ball on the left.
+ * The return plays the same path backwards, so the selector condenses out of the wall.
+ */
 class MusicPath(
     private val originX: Float, private val originRx: Float, private val originRy: Float,
     private val hostRight: Float, private val centreY: Float, private val targetX: Float,
     private val radius: Float
 ) {
-    private val wall = hostRight - radius * .72f
-    private val velocity = minOf(radius * 32f, maxOf(0f, wall - originX) * 2.5f / INNER)
-    private val flightDistance = maxOf(1f, targetX - wall)
-    private val totalDistance = maxOf(1f, targetX - originX)
-    // Extend the inside-pill portion instead of squeezing it into22% of the return trip.
-    val returnDurationMs = ((1208f * .78f * totalDistance / flightDistance + 54f) / 1.1f)
-        .toLong().coerceAtLeast(905L)
+    private val flatRx = radius * .22f
+    private val inset = radius * .12f
+    /** Where the melted selector pooled; the bead lens forms here, so it only ever moves outward. */
+    private val wall = hostRight - inset - flatRx
+    val returnDurationMs = OUTWARD_DURATION_MS
 
-    fun frame(progress: Float, returning: Boolean = false): MusicGlassFrame {
-        val p = if (returning) returnPhase(progress) else {
-            // A slightly longer70ms give, spread gently so it never snaps to a stop.
-            val lag = HESITATION_MS / OUTWARD_DURATION_MS
-            progress - lag * smooth((progress - INNER) / .16f) +
-                lag * smooth((progress - INNER - .16f) / (1f - INNER - .16f))
+    fun frame(progress: Float, @Suppress("UNUSED_PARAMETER") returning: Boolean = false): MusicGlassFrame {
+        val p = progress.coerceIn(0f, 1f)
+        if (p < DISSOLVE) {
+            // Glide until it meets the wall (~70%), then flatten against it and spread
+            // along it as it soaks in, its right edge staying on the wall.
+            val t = p / DISSOLVE
+            val melt = smooth((t - .5f) / .5f)
+            val rx = originRx + (flatRx - originRx) * melt
+            val ry = originRy + (radius * .92f - originRy) * melt
+            val x = originX + (hostRight - inset - rx - originX) * smooth(t / .7f)
+            return MusicGlassFrame(true, x, centreY, rx, ry, 0f, false, p)
         }
-        return atPhase(p)
-    }
-
-    private fun returnPhase(progress: Float): Float {
-        if (progress >= 1f) return 1f
-        if (progress <= 0f) return 0f
-        val elapsed = 1f - progress
-        val effectiveCrossing = .05f + .90f * flightDistance / totalDistance
-        val crossing = ((effectiveCrossing * (returnDurationMs - HESITATION_MS) + HESITATION_MS * .5f) / returnDurationMs)
-            .coerceIn(.15f, .85f)
-        // Spend70ms on the hesitation rather than making up time by accelerating
-        // inside the pill. The cruise speed before and after the neck is identical.
-        val clock = (elapsed * returnDurationMs -
-            HESITATION_MS * smooth((elapsed - crossing + .08f) / .16f)) / (returnDurationMs - HESITATION_MS)
-        val desired = targetX - totalDistance * cruise(clock)
-        // Reparameterize the same silhouette by distance, so crossing the main pill
-        // cannot accelerate the return. Twelve steps keep position error below0.2px.
-        var low = if (desired <= wall) 0f else INNER
-        var high = if (desired <= wall) INNER else 1f
-        repeat(12) {
-            val mid = (low + high) * .5f
-            if (position(mid) < desired) low = mid else high = mid
-        }
-        return (low + high) * .5f
-    }
-
-    /** Gentle start/stop with a single constant cruise speed across the pill boundary. */
-    private fun cruise(t: Float): Float {
-        val p = t.coerceIn(0f, 1f)
-        if (p > .9f) return 1f - cruise(1f - p)
-        if (p >= .1f) return (p - .05f) / .9f
-        val z = p / .1f
-        return .1f * (z * z * z - .5f * z * z * z * z) / .9f
-    }
-
-    private fun position(p: Float): Float = if (p < INNER)
-        travel(originX, wall, (p / INNER).coerceIn(0f, 1f), 0f, velocity * INNER)
-    else travel(wall, targetX, ((p - INNER) / (1f - INNER)).coerceIn(0f, 1f), velocity * (1f - INNER), 0f)
-
-    private fun atPhase(p: Float): MusicGlassFrame {
-        val rx: Float; val ry: Float
         if (p < INNER) {
-            val eased = smooth(p / INNER)
-            rx = originRx + (radius * .80f - originRx) * eased
-            ry = originRy + (radius * .82f - originRy) * eased
-        } else {
-            val eased = smooth((p - INNER) / (1f - INNER))
-            val stretch = sin(smooth((p - INNER) / NECK) * PI).toFloat().let { it * it }
-            // Pull a longer, narrower water bead before the existing separation point.
-            // Pop on release, the way Liquid Glass snaps apart: the bead overshoots,
-            // then jiggles wide-tall-wide and settles (squash/stretch keeps its volume).
-            val pop = popAt(p)
-            rx = radius * (.80f + .20f * eased + .55f * stretch) * (1f + .30f * pop)
-            ry = radius * (.82f + .18f * eased - .10f * stretch) * (1f - .24f * pop)
+            val g = smooth((p - DISSOLVE) / (INNER - DISSOLVE))
+            val from = hostRight - inset - flatRx
+            return MusicGlassFrame(true, from + (wall - from) * g, centreY,
+                flatRx + (radius - flatRx) * g, radius * .92f + radius * .08f * g,
+                radius * 2.4f * g, false, p)
         }
-        return MusicGlassFrame(p >= INNER && p < INNER + NECK, position(p), centreY, rx, ry,
-            radius * (1.4f + (.01f - 1.4f) * smooth((p - INNER) / NECK)), p >= INNER + NECK, p)
+        val u = (p - INNER) / (1f - INNER)
+        val attached = PausedMusicMotion.attachedAt(u)
+        return MusicGlassFrame(attached, wall + (targetX - wall) * PausedMusicMotion.ballAt(u), centreY,
+            radius, radius, radius * 2.4f * PausedMusicMotion.neckAt(u), !attached, p,
+            PausedMusicMotion.squishAt(u))
     }
 
-    /** Damped spring after the neck snaps: +1 right at release, swinging and fading out. */
-    fun popAt(p: Float): Float {
-        val u = (p - INNER - NECK) / POP
-        if (u <= 0f || u >= 1f) return 0f
-        val decay = (1f - u) * (1f - u)
-        return kotlin.math.cos(u * PI * 3.0).toFloat() * decay
-    }
-
-    private fun travel(a: Float, b: Float, t: Float, v0: Float, v1: Float): Float {
-        val t2 = t * t; val t3 = t2 * t; val t4 = t3 * t; val t5 = t4 * t
-        return a + (b - a) * (10f * t3 - 15f * t4 + 6f * t5) +
-            v0 * (t - 6f * t3 + 8f * t4 - 3f * t5) + v1 * (-4f * t3 + 7f * t4 - 3f * t5)
-    }
+    /** The selector's own highlight, dissolving as it melts into the wall. */
+    fun selectorAt(p: Float): Float = if (p <= 0f) 0f else 1f - smooth((p / DISSOLVE - .62f) / .38f)
 
     companion object {
-        const val OUTWARD_DURATION_MS = 1450L
-        /** Share of the outward trip spent gliding inside the main pill (was .22: read as a jump). */
-        const val INNER = .36f
-        /** Share spent stretching the liquid neck as the bead leaves the pill. */
-        const val NECK = .12f
-        /** Share of the trip the release pop and the pill's recoil take to settle. */
-        const val POP = .26f
-        private const val HESITATION_MS = 70f
+        const val OUTWARD_DURATION_MS = 1550L
+        /** Share spent gliding to the wall and melting into it. */
+        const val DISSOLVE = .32f
+        /** End of the inside-the-pill portion; the post-gather physics keeps the ball's own timing. */
+        val INNER = 1f - PausedMusicMotion.DURATION_MS * PausedMusicMotion.PULL_SHARE / OUTWARD_DURATION_MS
+        /** Share of the trip the bead stays attached by its neck after leaving the wall. */
+        val NECK: Float by lazy {
+            var u = 0f
+            while (u < 1f && PausedMusicMotion.attachedAt(u)) u += .001f
+            u * (1f - INNER)
+        }
     }
 
     private fun smooth(value: Float): Float {

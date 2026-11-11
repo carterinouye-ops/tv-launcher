@@ -11,7 +11,6 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.carter.glasslauncher.util.dp
 import kotlin.math.min
-import kotlin.math.roundToInt
 
 /**
  * The dock row, paged rather than free-scrolling.
@@ -66,9 +65,29 @@ class PagedDockView @JvmOverloads constructor(
     private var swallowNextConfirmUp = false
 
     private var pendingFocusPosition = NO_POSITION
+    private var carriedFocusView: View? = null
 
     /** Page the row is on, or animating towards. Authoritative. */
     private var currentPage = 0
+    private var settlingPage = false
+    private val reconcilePage = Runnable {
+        if (isAttachedToWindow && scrollState == SCROLL_STATE_IDLE && !settlingPage &&
+            !isLayoutRequested && !hasPendingAdapterUpdates()) {
+            settleNow()
+            flushPendingFocus()
+            reclaimParkedFocus()
+        }
+    }
+
+    private fun postPageReconciliation() {
+        removeCallbacks(reconcilePage)
+        post(reconcilePage)
+    }
+
+    private fun pageInMotion(): Boolean = scrollState != SCROLL_STATE_IDLE ||
+        settlingPage || offset() != targetOffset()
+
+    private val shadowOverflow = dp(32f)
 
     /**
      * The row's true horizontal offset, read back from the first attached child rather than
@@ -147,7 +166,7 @@ class PagedDockView @JvmOverloads constructor(
         addOnScrollListener(object : OnScrollListener() {
             override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
                 isHorizontalFadingEdgeEnabled = newState != SCROLL_STATE_IDLE
-                if (newState != SCROLL_STATE_IDLE) return
+                if (newState != SCROLL_STATE_IDLE || settlingPage || !isAttachedToWindow) return
                 settleNow()
                 flushPendingFocus()
                 reclaimParkedFocus()
@@ -159,8 +178,9 @@ class PagedDockView @JvmOverloads constructor(
                 if (pendingFocusPosition == NO_POSITION) return
                 val holder = findContainingViewHolder(view) ?: return
                 if (holder.bindingAdapterPosition == pendingFocusPosition) {
-                    pendingFocusPosition = NO_POSITION
-                    view.post { view.requestFocus() }
+                    // Resolve the current holder after the page settles. A posted request
+                    // against this view can otherwise steal focus after a rapid reversal.
+                    postPageReconciliation()
                 }
             }
 
@@ -171,7 +191,11 @@ class PagedDockView @JvmOverloads constructor(
                 if (rearranging) return
                 // The tile holding focus is being recycled out by a page scroll. Pull focus
                 // onto the row first so it cannot be reassigned outside the dock.
-                if (view.hasFocus()) requestFocus()
+                if (view.hasFocus()) {
+                    val previous = descendantFocusability
+                    descendantFocusability = FOCUS_BLOCK_DESCENDANTS
+                    try { requestFocus() } finally { descendantFocusability = previous }
+                }
             }
         })
     }
@@ -180,17 +204,40 @@ class PagedDockView @JvmOverloads constructor(
      * RecyclerView's padding clip also cuts off the scale animation at the first and last
      * slots. Let items on the visible page draw into the dock padding, including their
      * focus/return animations; keep neighbouring-page items inside the content clip.
-     * The outer view bounds still contain the tile and its shadow inside the dock.
+     * Leave room beyond the dock for the soft shadow to fade out; clipping it to
+     * the row's rectangle would give the lifted tile a hard shadow edge.
      */
+    override fun dispatchDraw(canvas: Canvas) {
+        if (!pageInMotion()) {
+            super.dispatchDraw(canvas)
+            return
+        }
+        // A focus shadow may extend beyond the dock at rest. Moving artwork must stay
+        // inside its viewport, even when an interrupted scroll has already become IDLE.
+        val save = canvas.save()
+        try {
+            canvas.clipRect(paddingLeft.toFloat(), -shadowOverflow,
+                (width - paddingRight).toFloat(), height + shadowOverflow)
+            super.dispatchDraw(canvas)
+        } finally { canvas.restoreToCount(save) }
+    }
+
     override fun drawChild(canvas: Canvas, child: View, drawingTime: Long): Boolean {
+        // An enlarged departing tile can still reach into the viewport after its
+        // unscaled artwork has gone. Do not draw that off-page fragment at all.
+        val face = child.findViewById<View>(com.carter.glasslauncher.R.id.tile_root)
+        val faceLeft = child.left + (face?.left ?: child.paddingLeft)
+        val faceRight = child.left + (face?.right ?: (child.width - child.paddingRight))
+        if (faceRight <= paddingLeft || faceLeft >= width - paddingRight) return false
         // Base the clip on the item's layout, not its animated focus state: Android can
         // reuse the parent's display list while a child scales on the render thread.
         val center = child.left + child.width / 2
-        val onPage = center >= paddingLeft && center < width - paddingRight
+        val onPage = !pageInMotion() && center >= paddingLeft && center < width - paddingRight
         val save = canvas.save()
         return try {
             if (onPage) {
-                canvas.clipRect(0, 0, width, height)
+                canvas.clipRect(-shadowOverflow, -shadowOverflow,
+                    width + shadowOverflow, height + shadowOverflow)
             } else {
                 canvas.clipRect(paddingLeft, 0, width - paddingRight, height)
             }
@@ -326,12 +373,17 @@ class PagedDockView @JvmOverloads constructor(
         val count = adapter?.itemCount ?: return
         if (position !in 0 until count) return
         currentPage = (position / itemsPerPage).coerceIn(0, lastPage())
-        // Settle after the move's layout, not before it: the row can be repositioned by
-        // that layout, and this is what pulls it back onto the page boundary.
-        post {
-            settleNow()
-            heldView.requestFocus()
-        }
+        pendingFocusPosition = position
+        carriedFocusView = heldView
+        // notifyItemMoved has changed adapter positions but the old geometry may still
+        // be attached. Anchor the next layout absolutely instead of scrolling that old
+        // geometry, which can shift the carried tile by a whole slot.
+        settlingPage = true
+        try { stopScroll() } finally { settlingPage = false }
+        val destination = targetOffset()
+        (layoutManager as LinearLayoutManager).scrollToPositionWithOffset(
+            destination / itemWidth(), -(destination % itemWidth()))
+        postPageReconciliation()
     }
 
     /**
@@ -353,8 +405,11 @@ class PagedDockView @JvmOverloads constructor(
         if (position == NO_POSITION) return false
 
         val count = adapter?.itemCount ?: return false
-        val indexInPage = position % itemsPerPage
-        val atBoundary = if (direction > 0) indexInPage == itemsPerPage - 1 else indexInPage == 0
+        // The final page is clamped to show a full row and can overlap the previous
+        // page. Its first visible app is not necessarily a multiple of itemsPerPage.
+        val firstVisible = (targetOffset() + itemWidth() - 1) / itemWidth()
+        val lastVisible = (firstVisible + itemsPerPage - 1).coerceAtMost(count - 1)
+        val atBoundary = if (direction > 0) position >= lastVisible else position <= firstVisible
         if (!atBoundary) return false
 
         val target = position + direction
@@ -406,16 +461,39 @@ class PagedDockView @JvmOverloads constructor(
 
     /** Cancels any animation and jumps to the current page's exact offset. */
     private fun settleNow() {
-        val delta = targetOffset() - offset()
-        if (delta == 0) return
-        stopScroll()
-        val before = offset()
-        scrollBy(delta, 0)
-        // Clamped at an end and could not move: adopt where the row actually is, so the
-        // page index never drifts away from what is on screen.
-        if (offset() == before) {
-            currentPage = (offset().toFloat() / pageWidth()).roundToInt().coerceIn(0, lastPage())
+        if (settlingPage) return
+        settlingPage = true
+        try {
+            // stopScroll synchronously delivers IDLE. Suppress its nested settle/focus
+            // callback, then calculate the delta from the position that actually remains.
+            stopScroll()
+            currentPage = currentPage.coerceIn(0, lastPage())
+            if (pendingFocusPosition >= (adapter?.itemCount ?: 0)) {
+                pendingFocusPosition = NO_POSITION
+                carriedFocusView = null
+            }
+            if (hasPendingAdapterUpdates() || isLayoutRequested) return
+            val delta = targetOffset() - offset()
+            if (delta != 0) scrollBy(delta, 0)
+        } finally {
+            settlingPage = false
+            isHorizontalFadingEdgeEnabled = false
+            invalidate()
         }
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        // Package-list updates and item moves can change attached positions without a
+        // scroll callback. Reconcile once after layout, using the new geometry.
+        postPageReconciliation()
+    }
+
+    override fun onDetachedFromWindow() {
+        removeCallbacks(reconcilePage)
+        pendingFocusPosition = NO_POSITION
+        carriedFocusView = null
+        super.onDetachedFromWindow()
     }
 
     /**
@@ -425,7 +503,7 @@ class PagedDockView @JvmOverloads constructor(
      */
     override fun onFocusChanged(gainFocus: Boolean, direction: Int, previouslyFocusedRect: android.graphics.Rect?) {
         super.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
-        if (gainFocus) post { reclaimParkedFocus() }
+        if (gainFocus) postPageReconciliation()
     }
 
     /**
@@ -434,7 +512,7 @@ class PagedDockView @JvmOverloads constructor(
      */
     private fun reclaimParkedFocus() {
         // While rearranging, focus is restored to the carried tile explicitly.
-        if (rearranging) return
+        if (rearranging || pageInMotion()) return
         if (!isFocused) return
         val count = adapter?.itemCount ?: return
         if (count == 0) return
@@ -445,11 +523,20 @@ class PagedDockView @JvmOverloads constructor(
     }
 
     private fun flushPendingFocus() {
+        if (pageInMotion() || isLayoutRequested || hasPendingAdapterUpdates()) return
+        if (!hasFocus()) {
+            pendingFocusPosition = NO_POSITION
+            carriedFocusView = null
+            return
+        }
         val position = pendingFocusPosition
         if (position == NO_POSITION) return
         val holder = findViewHolderForAdapterPosition(position) ?: return
-        pendingFocusPosition = NO_POSITION
-        holder.itemView.requestFocus()
+        if (carriedFocusView != null && holder.itemView !== carriedFocusView) return
+        if (holder.itemView.requestFocus()) {
+            pendingFocusPosition = NO_POSITION
+            carriedFocusView = null
+        }
     }
 
     /**

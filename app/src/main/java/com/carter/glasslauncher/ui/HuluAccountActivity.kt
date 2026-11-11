@@ -58,7 +58,7 @@ class HuluAccountActivity : AppCompatActivity() {
     private fun showStart() {
         work?.cancel()
         title("Connect Hulu")
-        status.text = "Experimental account sync, running entirely on this TV.\nReads Keep Watching without starting videos or changing progress.\nYou sign in on Hulu's own website; this launcher never asks for your password."
+        status.text = "Account sync runs on this TV.\nReads Keep Watching without starting videos or changing progress.\nYou sign in on Hulu's own website; this launcher never asks for your password."
         work = lifecycleScope.launch {
             try {
                 if (client.isConnected()) {

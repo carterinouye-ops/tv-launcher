@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Glass Launcher</string>
+    <string name="app_name">Malino Glass</string>
+    <string name="service_watch_history">Malino Glass Watch History</string>
+    <string name="service_home_redirect">Malino Glass Home Redirect</string>
     <string name="label_now_playing">Now Playing</string>
     <string name="label_continue_watching">Continue Watching</string>
     <string name="action_play">Play</string>
@@ -37,4 +39,5 @@
     <string name="spotlight_minutes_left">%1$d min left</string>
     <string name="toast_open_failed">Unable to open that</string>
     <string name="hdmi_no_signal_named">No signal on %1$s</string>
+    <string name="spotlight_resume_in_app">Resume in app</string>
 </resources>

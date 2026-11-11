@@ -10,17 +10,28 @@ import kotlin.math.roundToInt
 
 fun Drawable.toBitmapOrNull(maxSize: Int = 128): Bitmap? {
     if (this is BitmapDrawable && bitmap != null) return bitmap
-    val w = intrinsicWidth.coerceIn(1, maxSize)
-    val h = intrinsicHeight.coerceIn(1, maxSize)
     return try {
-        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bmp)
-        setBounds(0, 0, canvas.width, canvas.height)
-        draw(canvas)
-        bmp
-    } catch (e: Exception) {
-        null
-    }
+        synchronized(this) {
+            // Palette work runs off the UI thread. A private drawable avoids changing
+            // the bounds/state of the copy still attached to a visible ImageView.
+            val source = constantState?.newDrawable()?.mutate() ?: this
+            val oldBounds = source.copyBounds()
+            val width = source.intrinsicWidth.coerceAtLeast(1)
+            val height = source.intrinsicHeight.coerceAtLeast(1)
+            val scale = minOf(1f, maxSize.coerceAtLeast(1).toFloat() / maxOf(width, height))
+            val bmp = Bitmap.createBitmap((width * scale).roundToInt().coerceAtLeast(1),
+                (height * scale).roundToInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+            try {
+                val canvas = Canvas(bmp)
+                source.setBounds(0, 0, canvas.width, canvas.height)
+                source.draw(canvas)
+                bmp
+            } catch (error: Exception) {
+                bmp.recycle()
+                null
+            } finally { source.bounds = oldBounds }
+        }
+    } catch (error: Exception) { null }
 }
 
 /** Blend [color] toward white/black by [ratio] (0 = original color, 1 = target). */

@@ -3,6 +3,7 @@ package com.carter.glasslauncher.data
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import com.carter.glasslauncher.R
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -24,6 +25,7 @@ class HuluAccountClient(context: Context) {
     data class Profile(val id: String, val name: String)
     data class WatchItem(val title: String, val subtitle: String?, val progressPercent: Double?)
 
+    private val appName = context.getString(R.string.app_name)
     private val directory = context.applicationContext.filesDir
     private val sessionFile = File(directory, "hulu-account.enc")
     private val diagnosticFile = File(directory, "hulu-feed-diagnostic.json")
@@ -36,7 +38,7 @@ class HuluAccountClient(context: Context) {
     suspend fun beginLink(): Link = withContext(Dispatchers.IO) {
         val serial = "0000" + UUID.randomUUID().toString().replace("-", "")
         val result = request("https://auth.hulu.com/v1/device/code/register", form = mapOf(
-            "serial_number" to serial, "friendly_name" to "Glass Launcher"
+            "serial_number" to serial, "friendly_name" to appName
         ))
         Link(result.optString("code").takeIf { it.isNotBlank() }
             ?: error("Hulu did not return an activation code."), serial)

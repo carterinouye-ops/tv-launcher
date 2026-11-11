@@ -17,8 +17,24 @@ object HdmiLabelSync {
     private const val SECONDARY = "$INPUT_PACKAGE:id/inputTabItemSecondaryName"
     private val portPattern = Regex("^HDMI\\s*([1-3])$", RegexOption.IGNORE_CASE)
 
-    fun name(context: Context, port: Int): String? =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("port_$port", null)
+    private fun labelFile(context: Context) = android.util.AtomicFile(
+        java.io.File(context.filesDir, "hdmi-tv-labels.json"))
+
+    private fun labels(context: Context): Map<Int, String> {
+        val snapshot = runCatching {
+            org.json.JSONObject(labelFile(context).openRead().bufferedReader().use { it.readText() })
+        }.getOrNull()
+        val legacy = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return (1..3).mapNotNull { port ->
+            val label = snapshot?.optString("port_$port")?.takeIf { it.isNotBlank() }
+                ?: legacy.getString("port_$port", null)
+            label?.let { port to it }
+        }.toMap()
+    }
+
+    // Input discovery runs on IO. Atomic snapshots stay coherent across the renderer
+    // and isolated Home helper; SharedPreferences caches are process-local.
+    fun name(context: Context, port: Int): String? = labels(context)[port]
 
     fun capture(context: Context, root: AccessibilityNodeInfo?) {
         if (root?.packageName?.toString() != INPUT_PACKAGE) return
@@ -51,11 +67,23 @@ object HdmiLabelSync {
             for (index in 0 until node.childCount) node.getChild(index)?.let { scan(it) }
         }
         scan(root)
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val changed = names.filter { (port, label) -> prefs.getString("port_$port", null) != label }
+        val existing = labels(context)
+        val changed = names.filter { (port, label) -> existing[port] != label }
         if (changed.isNotEmpty()) {
-            prefs.edit().apply { changed.forEach { (port, label) -> putString("port_$port", label) } }.apply()
-            Log.i("HdmiLabels", "Updated TV input labels: $changed")
+            val snapshot = org.json.JSONObject().apply {
+                (existing + names).forEach { (port, label) -> put("port_$port", label) }
+            }
+            val file = labelFile(context)
+            var output: java.io.FileOutputStream? = null
+            try {
+                output = file.startWrite()
+                output.write(snapshot.toString().toByteArray(Charsets.UTF_8))
+                file.finishWrite(output)
+                Log.i("HdmiLabels", "Updated TV input labels: $changed")
+            } catch (error: Exception) {
+                file.failWrite(output)
+                Log.w("HdmiLabels", "Could not store TV input labels", error)
+            }
         }
     }
 }

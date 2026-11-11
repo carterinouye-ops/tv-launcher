@@ -1,10 +1,10 @@
-# Glass Launcher
+# Malino Glass
 
-An experimental Android TV / Fire TV launcher with refractive glass, water-like transitions, a floating app dock, and a clock that morphs into HDMI controls or Continue Watching.
+An Android TV and Fire TV launcher with refractive glass, water-like transitions, a floating app dock, and a clock that morphs into HDMI controls or Continue Watching.
 
-## Try the beta
+## Download and install
 
-See [Releases](https://github.com/carterinouye-ops/tv-launcher/releases) for published APKs and the [beta installation guide](docs/BETA-INSTALL.md) for setup, compatibility, optional permissions, and removal. This is experimental software; development has focused on a Hisense Fire TV.
+See [Releases](https://github.com/carterinouye-ops/tv-launcher/releases) for published APKs and the [installation guide](docs/INSTALL.md) for setup, compatibility, optional permissions, and removal.
 
 ## Features
 
@@ -56,7 +56,7 @@ adb shell am start -n com.carter.glasslauncher/.ui.MainActivity
 
 The `compile` step matters on low-end TVs: a fresh install otherwise runs uncompiled until the TV's overnight optimisation, and the first scroll through the dock stalled for up to half a second per page.
 
-The music wave reacts to the audio only with the audio-capture permission, which the app does not request itself:
+The music wave automatically follows a playing music session while the launcher is visible. On first detected playback, the app requests Android's audio permission once if needed; declining keeps the fallback animation and does not repeatedly prompt. It reads the output mix for visualization, without a microphone recorder or saved audio. For an ADB-managed TV install, enable access directly:
 
 ```sh
 adb shell pm grant com.carter.glasslauncher android.permission.RECORD_AUDIO
@@ -68,7 +68,7 @@ Android TV can offer the app as a home-screen launcher. Fire TV uses the include
 adb shell pm grant com.carter.glasslauncher android.permission.WRITE_SECURE_SETTINGS
 ```
 
-Enable notification access for Glass Launcher if you want it to collect the media notifications used by Continue Watching. Data availability and HDMI switching vary by TV, streaming app, and OS version. This has been developed on a Hisense Fire TV; other devices may require adjustments.
+Enable notification access for Malino Glass if you want it to collect the media notifications used by Continue Watching. Data availability and HDMI switching vary by TV, streaming app, and OS version. This has been developed on a Hisense Fire TV; other devices may require adjustments.
 
 ## Where the code lives
 
