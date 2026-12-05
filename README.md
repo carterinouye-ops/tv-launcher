@@ -2,6 +2,20 @@
 
 An Android TV and Fire TV launcher with refractive glass, water-like transitions, a floating app dock, and a clock that morphs into HDMI controls or Continue Watching.
 
+## Screenshots
+
+![Malino Glass home screen: a glass clock over a lakeside wallpaper with the floating app dock below](docs/assets/screenshots/home.png)
+
+The home screen: the glass clock, the top navigation pill, and the floating app dock.
+
+![The entertainment browser: a services sidebar, a featured title card, and a Continue Watching row](docs/assets/screenshots/entertainment.png)
+
+The entertainment browser, with the services sidebar, a featured title, and Continue Watching.
+
+![Three circular HDMI input bubbles labelled Xbox, Apple TV and HDMI 3, refracting the wallpaper behind them](docs/assets/screenshots/hdmi-inputs.png)
+
+HDMI inputs, named from the TV's own input configuration, refracting the wallpaper behind them.
+
 ## Download and install
 
 See [Releases](https://github.com/carterinouye-ops/tv-launcher/releases) for published APKs and the [installation guide](docs/INSTALL.md) for setup, compatibility, optional permissions, and removal.
