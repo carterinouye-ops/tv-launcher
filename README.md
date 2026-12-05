@@ -8,6 +8,10 @@ An Android TV and Fire TV launcher with refractive glass, water-like transitions
 
 The home screen: the glass clock, the top navigation pill, and the floating app dock.
 
+![The Now Playing pill at the top of the home screen, showing a coloured audio wave behind the track title](docs/assets/screenshots/now-playing.png)
+
+The Now Playing pill, with the wave reacting to the playing track. The title and artist here come from a test session rather than real playback.
+
 ![The entertainment browser: a services sidebar, a featured title card, and a Continue Watching row](docs/assets/screenshots/entertainment.png)
 
 The entertainment browser, with the services sidebar, a featured title, and Continue Watching.
