@@ -43,7 +43,15 @@ object FireTvIntents {
     }
 
     fun openSettings(context: Context) {
-        // Fire TV briefly shows Home while opening Settings. Let that transition finish.
+        // The generic Settings action routes through Home on this Fire OS build. Open
+        // its native Settings activity directly so a delayed Home event cannot win.
+        val launcher = com.carter.glasslauncher.service.HomeRedirectAccessibilityService.AMAZON_HOME_PACKAGE
+        if (tryStart(context, Intent("amazon.intent.action.MAINSETTINGS").apply {
+                addCategory("android.intent.category.MAINSETTINGS")
+                setClassName(launcher, "$launcher.ui.MainSettingsActivity")
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+            })) return
+        // Keep the standard route for versions without that exported activity.
         com.carter.glasslauncher.service.HomeRedirectAccessibilityService.pauseRedirectFor(context, 2500L)
         val intent = Intent(Settings.ACTION_SETTINGS).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK

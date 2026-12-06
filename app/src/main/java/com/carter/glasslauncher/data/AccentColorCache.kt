@@ -16,6 +16,8 @@ class AccentColorCache(context: Context) {
 
     fun get(id: String): Int? = if (prefs.contains(id)) prefs.getInt(id, 0) else null
 
+    fun invalidate(id: String) { prefs.edit().remove(id).apply() }
+
     fun putAll(colors: Map<String, Int>) {
         if (colors.isEmpty()) return
         prefs.edit().apply {

@@ -5,6 +5,10 @@
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"
         tools:ignore="QueryAllPackagesPermission" />
     <uses-permission android:name="android.permission.REORDER_TASKS" />
+    <!-- Output-mix visualization only; no microphone recorder or stored audio. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <uses-permission android:name="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
         tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -22,6 +26,11 @@
     <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS"
         tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Optional faster Home redirect (HomeHandoffObserver): reacts to the system's
+         activity-switch event instead of waiting for Amazon Home to draw. Granted over adb:
+           adb shell pm grant com.carter.glasslauncher android.permission.READ_LOGS -->
+    <uses-permission android:name="android.permission.READ_LOGS"
+        tools:ignore="ProtectedPermissions" />
 
     <uses-feature android:name="android.hardware.wifi" android:required="false" />
     <uses-feature android:name="android.hardware.location" android:required="false" />
@@ -64,7 +73,7 @@
         <service
             android:name=".service.MediaWatchNotificationListenerService"
             android:exported="true"
-            android:label="Glass Launcher Watch History"
+            android:label="@string/service_watch_history"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService" />
@@ -84,8 +93,9 @@
 
         <service
             android:name=".service.HomeRedirectAccessibilityService"
+            android:process=":home"
             android:exported="true"
-            android:label="Glass Launcher Home Redirect"
+            android:label="@string/service_home_redirect"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>
                 <action android:name="android.accessibilityservice.AccessibilityService" />
@@ -98,6 +108,11 @@
         <activity
             android:name=".ui.HdmiInputActivity"
             android:exported="false"
+            android:theme="@style/Theme.GlassLauncher" />
+        <activity
+            android:name=".ui.HuluAccountActivity"
+            android:exported="false"
+            android:screenOrientation="landscape"
             android:theme="@style/Theme.GlassLauncher" />
     </application>
 </manifest>

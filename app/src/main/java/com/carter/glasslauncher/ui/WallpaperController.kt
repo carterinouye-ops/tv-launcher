@@ -44,9 +44,12 @@ class WallpaperController(
     private val scope = CoroutineScope(Dispatchers.Main)
     private var job: Job? = null
 
+    val usesCanyonGlass: Boolean get() = index >= 0 && WALLPAPERS[index] == R.drawable.wallpaper_canyon
+
     private var index = -1
     private var topIsFront = false
-    private var currentTint = Color.TRANSPARENT
+    private var active = false
+    private var generation = 0
 
     private val rotate = object : Runnable {
         override fun run() {
@@ -56,6 +59,7 @@ class WallpaperController(
     }
 
     fun start() {
+        active = true
         // The wash lives in the bitmap now; the view is kept only so callers' bindings
         // still resolve.
         tint.visibility = View.GONE
@@ -67,7 +71,17 @@ class WallpaperController(
     }
 
     fun stop() {
+        active = false
+        generation++
+        job?.cancel(); job = null
         handler.removeCallbacks(rotate)
+        top.animate().cancel(); bottom.animate().cancel()
+        if (index >= 0) {
+            val front = if (topIsFront) top else bottom
+            val back = if (topIsFront) bottom else top
+            front.alpha = 1f; back.alpha = 0f
+            back.setImageDrawable(null)
+        }
     }
 
     fun release() {
@@ -77,12 +91,15 @@ class WallpaperController(
     }
 
     private fun next() {
-        index = (index + 1) % WALLPAPERS.size
-        val res = WALLPAPERS[index]
+        val nextIndex = (index + 1) % WALLPAPERS.size
+        val res = WALLPAPERS[nextIndex]
+        val ticket = ++generation
         job?.cancel()
         job = scope.launch {
             val bitmap = withContext(Dispatchers.IO) { decode(res) } ?: return@launch
-            val primary = withContext(Dispatchers.Default) {
+            val primary = if (res == R.drawable.wallpaper_canyon || res == R.drawable.wallpaper_lakeside ||
+                res == R.drawable.wallpaper_aspen || res == R.drawable.wallpaper_painted_canyon ||
+                res == R.drawable.wallpaper_dune_tree || res == R.drawable.wallpaper_antelope) Color.TRANSPARENT else withContext(Dispatchers.Default) {
                 runCatching { PaletteUtils.extractAccentColor(bitmap) }.getOrNull()
             } ?: Color.TRANSPARENT
 
@@ -96,6 +113,8 @@ class WallpaperController(
                     runCatching { Canvas(bitmap).drawColor(wash) }
                 }
             }
+            if (!active || ticket != generation) return@launch
+            index = nextIndex
             apply(bitmap)
         }
     }
@@ -106,7 +125,9 @@ class WallpaperController(
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeResource(context.resources, res, bounds)
         var sample = 1
-        while (bounds.outWidth / sample > metrics.widthPixels * 2) sample *= 2
+        // Avoid keeping a 4K decode for a 1080p panel; preserve the photo's full framing.
+        while (bounds.outWidth / (sample * 2) >= metrics.widthPixels &&
+            bounds.outHeight / (sample * 2) >= metrics.heightPixels) sample *= 2
         return runCatching {
             BitmapFactory.decodeResource(
                 context.resources, res,
@@ -149,11 +170,11 @@ class WallpaperController(
         private const val TINT_ALPHA = 46 // ~18%
 
         /**
-         * macOS "Golden Gate" (day). The other wallpapers are still bundled -- add them
-         * back to this array to restore the slow rotation.
+         * User-selected Bonsai Rock (Lake Tahoe) photograph is the default, with its original colors.
+         * Other wallpapers stay bundled, with automatic rotation disabled.
          */
         private val WALLPAPERS = intArrayOf(
-            R.drawable.wallpaper_goldengate
+            R.drawable.wallpaper_lakeside
         )
     }
 }

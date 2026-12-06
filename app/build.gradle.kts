@@ -20,8 +20,8 @@ android {
         applicationId = "com.carter.glasslauncher"
         minSdk = 28
         targetSdk = 34
-        versionCode = 2
-        versionName = "1.0.0-beta.1"
+        versionCode = 4
+        versionName = "1.0.0"
 
         buildConfigField("String", "TMDB_API_KEY", "\"$tmdbApiKey\"")
     }
@@ -34,6 +34,15 @@ android {
         debug {
             isMinifyEnabled = false
             applicationIdSuffix = null
+        }
+        // Release code on the TV: debuggable builds never get ahead-of-time compiled (ART runs
+        // them interpreted/JIT, ignoring `cmd package compile`), which slows every animation.
+        // Signed with the debug key so it installs over a debug build and keeps the app's data.
+        create("fast") {
+            initWith(getByName("release"))
+            signingConfig = signingConfigs.getByName("debug")
+            isDebuggable = false
+            matchingFallbacks += listOf("release")
         }
     }
 

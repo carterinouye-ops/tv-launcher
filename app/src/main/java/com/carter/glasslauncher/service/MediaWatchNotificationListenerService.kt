@@ -24,6 +24,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.CancellationException
 
 /**
  * Records what's been watched, and doubles as the watchdog that keeps the home-redirect
@@ -51,7 +54,26 @@ class MediaWatchNotificationListenerService : NotificationListenerService() {
 
     private lateinit var mediaSessionManager: MediaSessionManager
     private lateinit var repository: WatchHistoryRepository
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    // Cache only the small fields needed by checkpoints. Full metadata can retain
+    // multi-megabyte artwork long after it has already been persisted to disk.
+    private data class WatchMetadata(val title: String?, val subtitle: String?, val duration: Long)
+    private val metadataCache = mutableMapOf<MediaSession.Token, WatchMetadata?>()
+    private fun snapshot(metadata: MediaMetadata?): WatchMetadata? = metadata?.let {
+        WatchMetadata(it.getString(MediaMetadata.METADATA_KEY_TITLE)?.trim(),
+            it.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)
+                ?: it.getString(MediaMetadata.METADATA_KEY_ARTIST)
+                ?: it.getString(MediaMetadata.METADATA_KEY_ALBUM),
+            it.getLong(MediaMetadata.METADATA_KEY_DURATION).coerceAtLeast(0))
+    }
+    private fun metadataArtwork(metadata: MediaMetadata?): Bitmap? =
+        metadata?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+            ?: metadata?.getBitmap(MediaMetadata.METADATA_KEY_ART)
+            ?: metadata?.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
+    private data class PendingRecord(val pkg: String, val title: String, val subtitle: String?,
+        val artwork: Bitmap?, val position: Long, val duration: Long)
+    private val pendingRecords = mutableMapOf<String, PendingRecord>()
+    private val writeJobs = mutableMapOf<String, Job>()
     private val controllerCallbacks = mutableMapOf<MediaSession.Token, MediaController.Callback>()
     private val controllers = mutableMapOf<MediaSession.Token, MediaController>()
     private val handler = Handler(Looper.getMainLooper())
@@ -72,6 +94,7 @@ class MediaWatchNotificationListenerService : NotificationListenerService() {
     private val periodicCheck = object : Runnable {
         override fun run() {
             AccessibilityHealer.ensureEnabled(applicationContext)
+            AccessibilityHealer.checkForeground(applicationContext)
             refreshActiveSessions()
             pollControllers()
             handler.postDelayed(this, WATCHDOG_INTERVAL_MS)
@@ -87,6 +110,7 @@ class MediaWatchNotificationListenerService : NotificationListenerService() {
     override fun onListenerConnected() {
         super.onListenerConnected()
         Log.i(TAG, "Listener connected")
+        if (!serviceScope.isActive) serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
         repository = WatchHistoryRepository(applicationContext)
         mediaSessionManager = getSystemService(MediaSessionManager::class.java)
 
@@ -112,18 +136,32 @@ class MediaWatchNotificationListenerService : NotificationListenerService() {
 
     override fun onListenerDisconnected() {
         Log.i(TAG, "Listener disconnected")
+        stopTracking()
+        super.onListenerDisconnected()
+        // A disconnected listener receives no more callbacks until the system rebinds it.
+        // requestRebind is the supported operation here; it preserves the access grant.
+        runCatching { requestRebind(listenerComponent()) }
+            .onFailure { Log.w(TAG, "Could not request media listener reconnect", it) }
+    }
+
+    override fun onDestroy() {
+        stopTracking()
+        super.onDestroy()
+    }
+
+    private fun stopTracking() {
         handler.removeCallbacksAndMessages(null)
         runCatching { contentResolver.unregisterContentObserver(accessibilitySettingObserver) }
         runCatching {
-            mediaSessionManager.removeOnActiveSessionsChangedListener(sessionsChangedListener)
+            if (::mediaSessionManager.isInitialized) mediaSessionManager.removeOnActiveSessionsChangedListener(sessionsChangedListener)
         }
         controllers.forEach { (token, controller) ->
             controllerCallbacks[token]?.let { runCatching { controller.unregisterCallback(it) } }
         }
         controllers.clear()
         controllerCallbacks.clear()
+        metadataCache.clear(); pendingRecords.clear(); writeJobs.clear()
         serviceScope.cancel()
-        super.onListenerDisconnected()
     }
 
     private fun listenerComponent() =
@@ -148,62 +186,68 @@ class MediaWatchNotificationListenerService : NotificationListenerService() {
     /** Starts tracking a controller (idempotent) and takes an immediate reading. */
     private fun adoptController(controller: MediaController, source: String) {
         val token = controller.sessionToken
-        if (!controllers.containsKey(token)) {
+        if (controllers.containsKey(token)) return
+        run {
             val callback = object : MediaController.Callback() {
                 override fun onMetadataChanged(metadata: MediaMetadata?) {
                     Log.d(TAG, "onMetadataChanged ${controller.packageName} title=${metadata?.getString(MediaMetadata.METADATA_KEY_TITLE)}")
-                    recordFromController(controller, "metadataChanged")
+                    metadataCache[token] = snapshot(metadata)
+                    recordFromController(controller, "metadataChanged", artwork = metadataArtwork(metadata))
                 }
 
                 override fun onPlaybackStateChanged(state: PlaybackState?) {
                     // Persist on pause/stop too, not just while playing -- pausing is
                     // exactly when "continue watching" wants the position captured.
                     Log.d(TAG, "onPlaybackStateChanged ${controller.packageName} state=${state?.state} pos=${state?.position}")
-                    recordFromController(controller, "playbackStateChanged")
+                    recordFromController(controller, "playbackStateChanged", state)
                 }
 
                 override fun onSessionDestroyed() {
                     Log.d(TAG, "onSessionDestroyed ${controller.packageName}")
                     controllers.remove(token)
-                    controllerCallbacks.remove(token)
+                    controllerCallbacks.remove(token)?.let { runCatching { controller.unregisterCallback(it) } }
+                    metadataCache.remove(token)
                 }
             }
             try {
                 controller.registerCallback(callback)
                 controllers[token] = controller
                 controllerCallbacks[token] = callback
+                val metadata = controller.metadata
+                metadataCache[token] = snapshot(metadata)
+                recordFromController(controller, source, artwork = metadataArtwork(metadata))
                 Log.i(TAG, "Tracking session ${controller.packageName} (via $source)")
             } catch (e: Exception) {
                 Log.w(TAG, "Could not register callback for ${controller.packageName}", e)
                 return
             }
         }
-        recordFromController(controller, source)
     }
 
     /** Re-reads every tracked controller, mainly to refresh playback position. */
     private fun pollControllers() {
-        controllers.values.toList().forEach { recordFromController(it, "poll") }
+        controllers.values.toList().forEach { controller ->
+            val state = controller.playbackState
+            if (state?.state == PlaybackState.STATE_PLAYING) recordFromController(controller, "poll", state)
+        }
     }
 
-    private fun recordFromController(controller: MediaController, source: String) {
+    private fun recordFromController(controller: MediaController, source: String,
+        state: PlaybackState? = controller.playbackState, artwork: Bitmap? = null) {
         val pkg = controller.packageName ?: return
-        val metadata = controller.metadata
-        val title = metadata?.getString(MediaMetadata.METADATA_KEY_TITLE)?.trim()
+        val metadata = metadataCache[controller.sessionToken]
+        val title = metadata?.title
 
         if (title.isNullOrBlank()) {
             Log.d(TAG, "skip $pkg ($source): session has no title (metadata=${if (metadata == null) "null" else "present"})")
             return
         }
 
-        val subtitle = metadata.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)
-            ?: metadata.getString(MediaMetadata.METADATA_KEY_ARTIST)
-            ?: metadata.getString(MediaMetadata.METADATA_KEY_ALBUM)
-        val artwork = metadata.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
-            ?: metadata.getBitmap(MediaMetadata.METADATA_KEY_ART)
-            ?: metadata.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
-        val duration = metadata.getLong(MediaMetadata.METADATA_KEY_DURATION).coerceAtLeast(0)
-        val position = controller.playbackState?.position?.coerceAtLeast(0) ?: 0L
+        val subtitle = metadata.subtitle
+        // Missing timing must not reset a previously captured watch position.
+        val duration = if (state != null && state.position >= 0)
+            metadata.duration else 0L
+        val position = playbackPosition(state, duration)
 
         save(pkg, title, subtitle, artwork, position, duration, source)
     }
@@ -280,32 +324,45 @@ class MediaWatchNotificationListenerService : NotificationListenerService() {
     // endregion
 
     private fun save(
-        pkg: String,
-        title: String,
-        subtitle: String?,
-        artwork: Bitmap?,
-        position: Long,
-        duration: Long,
-        source: String
+        pkg: String, title: String, subtitle: String?, artwork: Bitmap?,
+        position: Long, duration: Long, source: String
     ) {
-        Log.i(
-            TAG,
-            "SAVE [$source] pkg=$pkg title=\"$title\" sub=\"${subtitle.orEmpty()}\" " +
-                "pos=${position}ms dur=${duration}ms art=${artwork != null}"
-        )
-        serviceScope.launch {
-            runCatching {
-                repository.recordPlayback(
-                    packageName = pkg,
-                    title = title,
-                    subtitle = subtitle,
-                    artwork = artwork,
-                    positionMs = position,
-                    durationMs = duration,
-                    deepLinkUri = null
-                )
-            }.onFailure { Log.e(TAG, "Failed to persist watch history for $pkg", it) }
+        if (!::repository.isInitialized || !serviceScope.isActive) return
+        Log.d(TAG, "Queued [$source] package=$pkg")
+        val key = "$pkg\u0000$title"
+        val old = pendingRecords[key]
+        pendingRecords[key] = PendingRecord(pkg, title, subtitle ?: old?.subtitle,
+            artwork ?: old?.artwork,
+            if (duration <= 0 && old != null && old.duration > 0) old.position else position,
+            if (duration <= 0 && old != null && old.duration > 0) old.duration else duration)
+        if (writeJobs[key]?.isActive == true) return
+        writeJobs[key] = serviceScope.launch {
+            try {
+                while (true) {
+                    val record = pendingRecords.remove(key) ?: break
+                    try {
+                        repository.recordPlayback(record.pkg, record.title, record.subtitle,
+                            record.artwork, record.position, record.duration, null)
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: Exception) { Log.e(TAG, "Failed to persist watch history for ${record.pkg}", e) }
+                }
+            } finally {
+                // A disconnected listener's cancelled writer may finish after reconnect.
+                // It must not remove the replacement writer belonging to the new scope.
+                if (writeJobs[key] === coroutineContext[Job]) writeJobs.remove(key)
+            }
         }
+    }
+
+    /** MediaSession positions are timestamps, not a continuously advancing counter. */
+    private fun playbackPosition(state: PlaybackState?, duration: Long): Long {
+        if (state == null || state.position < 0) return 0L
+        var position = state.position
+        if (state.state == PlaybackState.STATE_PLAYING && state.playbackSpeed > 0 && state.lastPositionUpdateTime > 0) {
+            val elapsed = (android.os.SystemClock.elapsedRealtime() - state.lastPositionUpdateTime).coerceAtLeast(0)
+            position += (elapsed * state.playbackSpeed).toLong()
+        }
+        return if (duration > 0) position.coerceIn(0, duration) else position.coerceAtLeast(0)
     }
 
     private fun registerAccessibilityWatchdog() {

@@ -32,3 +32,12 @@ fun View.applyGlassShadowOnly(cornerRadiusDp: Float, elevationDp: Float) {
 
 private const val SHADOW_AMBIENT = 0x30000000
 private const val SHADOW_SPOT = 0x40000000
+
+/** Soft artwork elevation: a broad ambient falloff with a lighter downward cast. */
+fun View.applyTileLiftShadow() {
+    // Elevation expands the native shadow rather than adding an opaque edge or a
+    // blurred bitmap. Focus adds height on top of this shared resting shadow.
+    elevation = dp(10f)
+    outlineAmbientShadowColor = 0x70000000
+    outlineSpotShadowColor = 0x60000000
+}

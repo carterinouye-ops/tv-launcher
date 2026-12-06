@@ -30,12 +30,14 @@ import java.security.MessageDigest
 data class ResolvedTitle(val name: String, val artwork: File?)
 
 private data class TmdbMatch(val name: String, val isTv: Boolean, val imagePath: String?)
+private data class CachedMatch(val match: TmdbMatch?, val expiresAt: Long)
 
 class TmdbArtworkRepository(context: Context) {
 
     private val cacheDir = File(context.applicationContext.filesDir, "tmdb").apply { mkdirs() }
-    private val missing = mutableSetOf<String>()
+    private val missing = android.util.LruCache<String, Long>(128)
     private val lock = Mutex()
+    private val matches = android.util.LruCache<String, CachedMatch>(128)
 
     val isConfigured: Boolean get() = BuildConfig.TMDB_API_KEY.isNotBlank()
 
@@ -44,6 +46,9 @@ class TmdbArtworkRepository(context: Context) {
         val f = fileFor(title)
         return if (f.exists() && f.length() > 0) f else null
     }
+
+    /** Local-only path for immediate focus feedback; never performs a network request. */
+    fun cachedBackdrop(title: String): File? = cached("$title$WIDE_SUFFIX")
 
     /**
      * Returns a local file holding the poster for [title], fetching it if needed.
@@ -65,20 +70,24 @@ class TmdbArtworkRepository(context: Context) {
 
         return lock.withLock {
             cached(key)?.let { return@withLock it }
-            if (missing.contains(key)) return@withLock null
+            val now = android.os.SystemClock.elapsedRealtime()
+            missing.get(key)?.let { until ->
+                if (now < until) return@withLock null
+                missing.remove(key)
+            }
 
             val path = withContext(Dispatchers.IO) {
                 runCatching { lookupImagePath(title, wide) }.getOrNull()
             }
             if (path == null) {
-                missing.add(key)
+                missing.put(key, android.os.SystemClock.elapsedRealtime() + 30_000L)
                 return@withLock null
             }
             val base = if (wide) BACKDROP_BASE else IMAGE_BASE
             val file = withContext(Dispatchers.IO) {
                 runCatching { download("$base$path", fileFor(key)) }.getOrNull()
             }
-            if (file == null) missing.add(key)
+            if (file == null) missing.put(key, android.os.SystemClock.elapsedRealtime() + 30_000L)
             file
         }
     }
@@ -120,6 +129,17 @@ class TmdbArtworkRepository(context: Context) {
 
     /** First usable movie/tv hit for [title], with the name TMDB knows it by. */
     private fun lookupMatch(title: String, wide: Boolean): TmdbMatch? {
+        val key = "${title.trim().lowercase(java.util.Locale.ROOT)}:$wide"
+        val now = android.os.SystemClock.elapsedRealtime()
+        matches.get(key)?.takeIf { now < it.expiresAt }?.let { return it.match }
+        val match = fetchMatch(title, wide)
+        // Search metadata used to hit the network on EVERY focus, even with artwork on
+        // disk. Bound the cache and retry misses soon so temporary failures can recover.
+        matches.put(key, CachedMatch(match, now + if (match == null) 30_000L else 600_000L))
+        return match
+    }
+
+    private fun fetchMatch(title: String, wide: Boolean): TmdbMatch? {
         val url = URL(
             "$API_BASE/search/multi?api_key=${BuildConfig.TMDB_API_KEY}" +
                 "&query=${URLEncoder.encode(title, "UTF-8")}&include_adult=false"
@@ -154,12 +174,13 @@ class TmdbArtworkRepository(context: Context) {
     private fun download(url: String, target: File): File? {
         URL(url).openHttpConnection().use { conn ->
             if (conn.responseCode !in 200..299) return null
-            val tmp = File(target.absolutePath + ".part")
-            conn.inputStream.use { input -> tmp.outputStream().use { input.copyTo(it) } }
-            if (!tmp.renameTo(target)) {
-                tmp.delete()
-                return null
-            }
+            // Multiple visible cards can resolve to the same image. Each writer
+            // needs its own staging file so only a complete image reaches readers.
+            val tmp = File.createTempFile("art-", ".part", target.parentFile)
+            try {
+                conn.inputStream.use { input -> tmp.outputStream().use { input.copyTo(it) } }
+                if (!tmp.renameTo(target)) return null
+            } finally { tmp.delete() }
         }
         return target.takeIf { it.exists() && it.length() > 0 }
     }
