@@ -14,7 +14,7 @@ The Now Playing pill, with the wave reacting to the playing track. The title and
 
 ![The entertainment browser: a services sidebar, a featured title card, and a Continue Watching row](docs/assets/screenshots/entertainment.png)
 
-The entertainment browser, with the services sidebar, a featured title, and Continue Watching.
+The entertainment browser, with the services sidebar, a featured title, and Continue Watching. The featured title and Popular picks rows need your own TMDB API key, as described in the build instructions below; without one the browser shows Continue Watching only.
 
 ![Three circular HDMI input bubbles labelled Xbox, Apple TV and HDMI 3, refracting the wallpaper behind them](docs/assets/screenshots/hdmi-inputs.png)
 
@@ -40,7 +40,7 @@ Use Android Studio with JDK 17 and Android SDK 34. The project includes its Grad
 
 1. Clone or download the repository and open it in Android Studio.
 2. Let Android Studio create `local.properties` with your Android SDK path. For a command-line setup, copy `local.properties.example` to `local.properties` and update `sdk.dir`.
-3. Optionally set `tmdb.api.key` in `local.properties` to your own TMDB API key for title and artwork lookups. The app builds without this key; artwork enrichment will be unavailable.
+3. Set `tmdb.api.key` in `local.properties` to your own [TMDB API key](https://www.themoviedb.org/settings/api) for title and artwork lookups. The app builds and runs without it, but the entertainment browser's featured title and Popular picks rows stay empty and artwork enrichment is unavailable. The key is deliberately not committed: an API key embedded in an Android app can be read out of the APK.
 4. Build from Android Studio or run:
 
 ```sh

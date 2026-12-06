@@ -42,6 +42,22 @@ adb shell pm revoke com.carter.glasslauncher android.permission.WRITE_SECURE_SET
 
 Enable **Malino Glass Watch History** in notification access settings for Continue Watching. Supported apps must expose media metadata. HDMI discovery, labels, and switching depend on the TV.
 
+## The entertainment browser needs your own TMDB key
+
+Published APKs ship without a TMDB API key, because a key embedded in an
+Android app can be read out of the APK by anyone who inspects it. Without one
+the browser still opens and still shows Continue Watching from your own watch
+history, but the featured title and the Popular picks rows stay empty.
+
+To enable them, get a free API key from https://www.themoviedb.org/settings/api,
+then build from source with it set in `local.properties`:
+
+```properties
+tmdb.api.key=YOUR_KEY_HERE
+```
+
+The README's build instructions cover the rest.
+
 ## Privacy and permissions
 
 The launcher lists installed apps to populate the dock. Notification access reads media metadata for local watch history. Home Redirect uses accessibility events and window content to recognize Fire TV Home and TV input labels. The optional secure-settings permission restores its own accessibility service. Builds configured with a TMDB key send title queries to TMDB. Wi-Fi and location permissions support network information where permitted by the OS.
